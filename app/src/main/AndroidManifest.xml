@@ -5,6 +5,7 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE" />
     <queries>
+        <package android:name="com.lumpforge.addon.fluidsynth" />
         <intent>
             <action android:name="com.lumpforge.audioengine.BIND" />
         </intent>

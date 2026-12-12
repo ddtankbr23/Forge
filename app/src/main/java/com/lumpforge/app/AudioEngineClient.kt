@@ -141,7 +141,8 @@ class AudioEngineClient(
         return try {
             // Bind to the exact service discovered through PackageManager rather than
             // relying on action/package-only resolution on Android 12+.
-            val serviceIntent = Intent().setComponent(ComponentName(packageName, serviceName))
+            val serviceIntent = Intent(AudioEngineProtocol.ACTION_BIND)
+                .setComponent(ComponentName(packageName, serviceName))
             isBound = appContext.bindService(
                 serviceIntent,
                 serviceConnection,

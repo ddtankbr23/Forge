@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1439,13 +1440,15 @@ private fun LumpForgeApp() {
     }
 
     if (showAudioSettings) {
+        val audioSettingsMaxHeight =
+            (LocalConfiguration.current.screenHeightDp * 0.56f).dp
         AlertDialog(
             onDismissRequest = { showAudioSettings = false },
             title = { Text("Ajustes de audio") },
             text = {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = 470.dp)
+                        .heightIn(max = audioSettingsMaxHeight)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
