@@ -35,9 +35,14 @@ class AudioEngineClient(
     private val onEvent: (event: Int, message: String?) -> Unit
 ) {
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var remoteMessenger: Messenger? = null
     private var connection: ServiceConnection? = null
     private var isBound = false
+    private var isClosed = true
+    private var targetPackageName: String? = null
+    private var bindingRetryCount = 0
+    private var disconnectTimeout: Runnable? = null
     private var pendingMidiFile: File? = null
     private var pendingSoundFontUri: Uri? = null
 
@@ -54,44 +59,103 @@ class AudioEngineClient(
 
     fun start(packageName: String, midiFile: File, soundFontUri: Uri): Boolean {
         disconnect(sendStop = true)
+        isClosed = false
+        targetPackageName = packageName
+        bindingRetryCount = 0
         pendingMidiFile = midiFile
         pendingSoundFontUri = soundFontUri
+        return bindToEngine(packageName)
+    }
 
+    private fun bindToEngine(packageName: String): Boolean {
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                if (isClosed || connection !== this) return
+                disconnectTimeout?.let(mainHandler::removeCallbacks)
+                disconnectTimeout = null
                 remoteMessenger = Messenger(binder)
                 sendPlayRequest()
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
+                if (isClosed || connection !== this) return
                 remoteMessenger = null
-                disconnect(sendStop = false)
-                onEvent(AudioEngineProtocol.EVENT_ERROR, "El complemento FluidSynth se desconectó.")
+                disconnectTimeout?.let(mainHandler::removeCallbacks)
+                val timeout = Runnable {
+                    if (!isClosed && connection === this && remoteMessenger == null) {
+                        onEvent(
+                            AudioEngineProtocol.EVENT_ERROR,
+                            "El proceso del complemento FluidSynth se cerró y Android no pudo recuperarlo."
+                        )
+                        disconnect(sendStop = false)
+                    }
+                }
+                disconnectTimeout = timeout
+                // Android puede volver a llamar onServiceConnected cuando reinicie el servicio.
+                mainHandler.postDelayed(timeout, 2500)
             }
 
             override fun onBindingDied(name: ComponentName) {
+                if (isClosed || connection !== this) return
                 remoteMessenger = null
+                disconnectTimeout?.let(mainHandler::removeCallbacks)
+                disconnectTimeout = null
+
+                // Android exige liberar un vínculo invalidado antes de volver a enlazarlo.
+                connection = null
+                if (isBound) runCatching { appContext.unbindService(this) }
+                isBound = false
+
+                if (bindingRetryCount < 1 && pendingMidiFile != null) {
+                    bindingRetryCount++
+                    mainHandler.postDelayed({
+                        if (!isClosed && connection == null) {
+                            bindToEngine(targetPackageName ?: packageName)
+                        }
+                    }, 350)
+                } else {
+                    onEvent(
+                        AudioEngineProtocol.EVENT_ERROR,
+                        "Android invalidó el vínculo con FluidSynth. Cierra y vuelve a abrir LumpForge; comprueba también que el complemento esté instalado."
+                    )
+                    disconnect(sendStop = false)
+                }
+            }
+
+            override fun onNullBinding(name: ComponentName) {
+                if (connection !== this) return
+                onEvent(
+                    AudioEngineProtocol.EVENT_ERROR,
+                    "El complemento FluidSynth no publicó un servicio de audio disponible."
+                )
                 disconnect(sendStop = false)
-                onEvent(AudioEngineProtocol.EVENT_ERROR, "Se perdió el vínculo con FluidSynth.")
             }
         }
-        connection = serviceConnection
 
+        connection = serviceConnection
         return try {
             isBound = appContext.bindService(
                 Intent(AudioEngineProtocol.ACTION_BIND).setPackage(packageName),
                 serviceConnection,
                 Context.BIND_AUTO_CREATE
             )
-            if (!isBound) onEvent(
-                AudioEngineProtocol.EVENT_ERROR,
-                "Android no pudo enlazar con el servicio FluidSynth."
-            )
+            if (!isBound) {
+                connection = null
+                onEvent(
+                    AudioEngineProtocol.EVENT_ERROR,
+                    "Android no pudo enlazar con el servicio FluidSynth. Comprueba que el complemento esté instalado y actualizado."
+                )
+                disconnect(sendStop = false)
+            }
             isBound
         } catch (error: Exception) {
+            connection = null
+            isBound = false
+            onEvent(
+                AudioEngineProtocol.EVENT_ERROR,
+                error.localizedMessage ?: "No se pudo enlazar con FluidSynth."
+            )
             disconnect(sendStop = false)
-            onEvent(AudioEngineProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "No se pudo enlazar con FluidSynth.")
             false
         }
     }
@@ -115,8 +179,10 @@ class AudioEngineClient(
                 replyTo = incomingMessenger
             })
         } catch (error: Exception) {
-            onEvent(AudioEngineProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "No se pudieron enviar MIDI y SoundFont al complemento.")
+            val detail = error.localizedMessage
+                ?: "No se pudieron enviar MIDI y SoundFont al complemento."
+            disconnect(sendStop = false)
+            onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
         } finally {
             runCatching { midiFd?.close() }
             runCatching { sf2Fd?.close() }
@@ -138,14 +204,19 @@ class AudioEngineClient(
         try {
             remoteMessenger?.send(Message.obtain(null, command).apply {
                 replyTo = incomingMessenger
-            })
+            }) ?: throw IllegalStateException("El complemento FluidSynth no está conectado.")
         } catch (error: Exception) {
-            onEvent(AudioEngineProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "No se pudo enviar el comando al motor de audio.")
+            val detail = error.localizedMessage
+                ?: "No se pudo enviar el comando al motor de audio."
+            disconnect(sendStop = false)
+            onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
         }
     }
 
     private fun disconnect(sendStop: Boolean) {
+        isClosed = true
+        disconnectTimeout?.let(mainHandler::removeCallbacks)
+        disconnectTimeout = null
         if (sendStop) runCatching {
             remoteMessenger?.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP))
         }

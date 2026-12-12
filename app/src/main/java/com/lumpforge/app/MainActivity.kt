@@ -3,7 +3,6 @@ package com.lumpforge.app
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.provider.Settings
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,19 +15,24 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
@@ -79,6 +84,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -205,9 +211,6 @@ private fun LumpForgeApp() {
     var installedAudioEngines by remember {
         mutableStateOf(findInstalledAudioEngines(context))
     }
-    var audioPluginInstallMessage by remember {
-        mutableStateOf("Los complementos se instalan por separado; LumpForge no descarga motores.")
-    }
     var selectedAudioEnginePackage by remember {
         mutableStateOf(audioPreferences.getString("selected_audio_engine_package", null))
     }
@@ -222,6 +225,7 @@ private fun LumpForgeApp() {
     var rootFolder by remember { mutableStateOf<DocumentFile?>(null) }
     var currentFolder by remember { mutableStateOf<DocumentFile?>(null) }
     var entries by remember { mutableStateOf<List<BrowserEntry>>(emptyList()) }
+    val browserListState = rememberLazyListState()
     var selectedEntry by remember { mutableStateOf<BrowserEntry?>(null) }
     var openedWad by remember { mutableStateOf<BrowserEntry?>(null) }
     var wadArchive by remember { mutableStateOf<WadArchive?>(null) }
@@ -579,41 +583,6 @@ private fun LumpForgeApp() {
         coroutineScope.launch {
             stopCurrentMusic()
             previewMessage = "Reproducción musical detenida."
-        }
-    }
-
-    val audioPluginPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                val displayName = SoundFontFileManager.displayName(context, uri)
-                require(displayName.endsWith(".apk", ignoreCase = true)) {
-                    "Selecciona el APK de un complemento de audio."
-                }
-                if (!context.packageManager.canRequestPackageInstalls()) {
-                    val permissionIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                    context.startActivity(permissionIntent)
-                    audioPluginInstallMessage =
-                        "Autoriza a LumpForge a solicitar instalaciones externas en Android y vuelve a seleccionar el APK."
-                } else {
-                    val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        putExtra(Intent.EXTRA_RETURN_RESULT, true)
-                    }
-                    context.startActivity(installIntent)
-                    audioPluginInstallMessage =
-                        "Se abrió el instalador de Android para $displayName. Confirma la instalación allí y después actualiza la lista."
-                }
-            } catch (error: Exception) {
-                audioPluginInstallMessage = error.localizedMessage
-                    ?: "No se pudo abrir el instalador del complemento."
-                previewMessage = audioPluginInstallMessage
-            }
         }
     }
 
@@ -1407,25 +1376,33 @@ private fun LumpForgeApp() {
                     )
                 }
 
-                else -> LazyColumn(modifier = Modifier.weight(1f)) {
-                    items(entries, key = { it.document.uri.toString() }) { entry ->
-                        FileRow(
-                            entry = entry,
-                            selected = selectedEntry?.document?.uri == entry.document.uri,
-                            onClick = {
-                                if (entry.isDirectory) {
-                                    currentFolder = entry.document
-                                } else if (entry.name.substringAfterLast('.', "")
-                                        .equals("wad", ignoreCase = true)) {
-                                    selectedEntry = null
-                                    openedWad = entry
-                                } else {
-                                    selectedEntry = entry
+                else -> Row(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        state = browserListState
+                    ) {
+                        items(entries, key = { it.document.uri.toString() }) { entry ->
+                            FileRow(
+                                entry = entry,
+                                selected = selectedEntry?.document?.uri == entry.document.uri,
+                                onClick = {
+                                    if (entry.isDirectory) {
+                                        currentFolder = entry.document
+                                    } else if (entry.name.substringAfterLast('.', "")
+                                            .equals("wad", ignoreCase = true)) {
+                                        selectedEntry = null
+                                        openedWad = entry
+                                    } else {
+                                        selectedEntry = entry
+                                    }
                                 }
-                            }
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        }
                     }
+                    FastScrollbar(browserListState)
                 }
             }
 
@@ -1546,18 +1523,8 @@ private fun LumpForgeApp() {
                     ) {
                         Text("Actualizar lista de complementos")
                     }
-                    OutlinedButton(
-                        onClick = {
-                            audioPluginPicker.launch(
-                                arrayOf("application/vnd.android.package-archive")
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Seleccionar APK de complemento")
-                    }
                     Text(
-                        audioPluginInstallMessage,
+                        "Instala los complementos abriendo su APK desde el administrador de archivos de Android; después actualiza esta lista.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1614,6 +1581,7 @@ private fun WadContents(
     onSaveSector: (Int, WadMapSector) -> Unit
 ) {
     var showTexturePicker by remember { mutableStateOf(false) }
+    val lumpListState = remember(lumps) { LazyListState() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1626,8 +1594,12 @@ private fun WadContents(
             Text("Tamaño", fontWeight = FontWeight.SemiBold)
         }
         HorizontalDivider()
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(lumps, key = { it.index }) { lump ->
+        Row(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                state = lumpListState
+            ) {
+                items(lumps, key = { it.index }) { lump ->
                 val selected = selectedLump?.index == lump.index
                 Surface(
                     modifier = Modifier
@@ -1658,8 +1630,10 @@ private fun WadContents(
                         Text(formatSize(lump.size))
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                }
             }
+            FastScrollbar(lumpListState)
         }
 
         selectedLump?.let { lump ->
@@ -2513,6 +2487,66 @@ private fun EmptyFolderState(onChooseFolder: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+
+@Composable
+private fun FastScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    val totalItems = listState.layoutInfo.totalItemsCount
+    val visibleItems = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+    if (totalItems <= visibleItems) return
+
+    val maxFirstVisible = (totalItems - visibleItems).coerceAtLeast(1)
+    val progress = (listState.firstVisibleItemIndex.toFloat() / maxFirstVisible)
+        .coerceIn(0f, 1f)
+    val thumbFraction = (visibleItems.toFloat() / totalItems).coerceIn(0.06f, 1f)
+
+    Canvas(
+        modifier = modifier
+            .width(24.dp)
+            .fillMaxHeight()
+            .pointerInput(listState, totalItems, maxFirstVisible) {
+                detectTapGestures { offset ->
+                    val trackHeight = size.height.toFloat().coerceAtLeast(1f)
+                    val target = (
+                        offset.y / trackHeight * maxFirstVisible
+                    ).roundToInt().coerceIn(0, maxFirstVisible)
+                    scope.launch { listState.scrollToItem(target) }
+                }
+            }
+            .pointerInput(listState, totalItems, maxFirstVisible) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    val trackHeight = size.height.toFloat().coerceAtLeast(1f)
+                    val target = (
+                        change.position.y / trackHeight * maxFirstVisible
+                    ).roundToInt().coerceIn(0, maxFirstVisible)
+                    scope.launch { listState.scrollToItem(target) }
+                }
+            }
+    ) {
+        val trackWidth = 4.dp.toPx()
+        val thumbWidth = 6.dp.toPx()
+        val thumbHeight = (size.height * thumbFraction)
+            .coerceAtLeast(30.dp.toPx())
+            .coerceAtMost(size.height)
+        val thumbTop = (size.height - thumbHeight) * progress
+
+        drawRect(
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            topLeft = Offset((size.width - trackWidth) / 2f, 0f),
+            size = Size(trackWidth, size.height)
+        )
+        drawRect(
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+            topLeft = Offset((size.width - thumbWidth) / 2f, thumbTop),
+            size = Size(thumbWidth, thumbHeight)
+        )
     }
 }
 

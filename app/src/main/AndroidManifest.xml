@@ -4,7 +4,6 @@
         android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE"
         android:protectionLevel="signature" />
     <uses-permission android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <queries>
         <intent>
             <action android:name="com.lumpforge.audioengine.BIND" />
