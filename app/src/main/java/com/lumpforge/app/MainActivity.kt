@@ -522,6 +522,7 @@ private fun LumpForgeApp() {
                             audioEngineClient = client
                             val started = client.start(
                                 packageName = selectedEngine.packageName,
+                                serviceName = selectedEngine.serviceName,
                                 midiFile = midiFile,
                                 soundFontUri = sf2UriText?.let { Uri.parse(it) } ?: Uri.EMPTY
                             )
@@ -1442,7 +1443,12 @@ private fun LumpForgeApp() {
             onDismissRequest = { showAudioSettings = false },
             title = { Text("Ajustes de audio") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 470.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(
                         "Reproductor MIDI predeterminado: Android integrado.",
                         fontWeight = FontWeight.SemiBold
@@ -1508,7 +1514,7 @@ private fun LumpForgeApp() {
                                 ) {
                                     Text(
                                         if (selectedAudioEnginePackage == engine.packageName)
-                                            "En uso"
+                                            "Seleccionado"
                                         else "Usar ${engine.displayName}"
                                     )
                                 }

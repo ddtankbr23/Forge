@@ -57,17 +57,22 @@ class AudioEngineClient(
         true
     })
 
-    fun start(packageName: String, midiFile: File, soundFontUri: Uri): Boolean {
+    fun start(
+        packageName: String,
+        serviceName: String,
+        midiFile: File,
+        soundFontUri: Uri
+    ): Boolean {
         disconnect(sendStop = true)
         isClosed = false
         targetPackageName = packageName
         bindingRetryCount = 0
         pendingMidiFile = midiFile
         pendingSoundFontUri = soundFontUri
-        return bindToEngine(packageName)
+        return bindToEngine(packageName, serviceName)
     }
 
-    private fun bindToEngine(packageName: String): Boolean {
+    private fun bindToEngine(packageName: String, serviceName: String): Boolean {
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 if (isClosed || connection !== this) return
@@ -110,7 +115,7 @@ class AudioEngineClient(
                     bindingRetryCount++
                     mainHandler.postDelayed({
                         if (!isClosed && connection == null) {
-                            bindToEngine(targetPackageName ?: packageName)
+                            bindToEngine(targetPackageName ?: packageName, serviceName)
                         }
                     }, 350)
                 } else {
@@ -134,8 +139,11 @@ class AudioEngineClient(
 
         connection = serviceConnection
         return try {
+            // Bind to the exact service discovered through PackageManager rather than
+            // relying on action/package-only resolution on Android 12+.
+            val serviceIntent = Intent().setComponent(ComponentName(packageName, serviceName))
             isBound = appContext.bindService(
-                Intent(AudioEngineProtocol.ACTION_BIND).setPackage(packageName),
+                serviceIntent,
                 serviceConnection,
                 Context.BIND_AUTO_CREATE
             )
@@ -143,7 +151,7 @@ class AudioEngineClient(
                 connection = null
                 onEvent(
                     AudioEngineProtocol.EVENT_ERROR,
-                    "Android no pudo enlazar con el servicio FluidSynth. Comprueba que el complemento esté instalado y actualizado."
+                    "Android no encontró el servicio $serviceName dentro de $packageName. Comprueba que el complemento esté actualizado."
                 )
                 disconnect(sendStop = false)
             }
@@ -151,9 +159,14 @@ class AudioEngineClient(
         } catch (error: Exception) {
             connection = null
             isBound = false
+            val detail = when (error) {
+                is SecurityException ->
+                    "Android rechazó el permiso de acceso al servicio FluidSynth. Reinstala el complemento oficial firmado con la misma clave que LumpForge."
+                else -> error.localizedMessage ?: "No se pudo enlazar con FluidSynth."
+            }
             onEvent(
                 AudioEngineProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "No se pudo enlazar con FluidSynth."
+                detail
             )
             disconnect(sendStop = false)
             false
