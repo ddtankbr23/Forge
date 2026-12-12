@@ -7,12 +7,14 @@ The interface takes inspiration from advanced file managers, but it is not inten
 
 ## Platform
 - Minimum Android version: 11 (API 30)
+- Supported native architecture: arm64-v8a
 - Language: Kotlin
 - UI: Jetpack Compose
 - Build: Gradle / Android Gradle Plugin
 
 ## Distribution and project scope
 - Personal, non-commercial project.
+- Optional audio engines will be separate APKs installed manually; they are not bundled in LumpForge.
 - Not intended for publication on Google Play; APKs are built for direct/manual installation.
 
 ## Current prototype

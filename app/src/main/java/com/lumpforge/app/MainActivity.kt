@@ -2,6 +2,8 @@ package com.lumpforge.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -75,6 +77,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -86,6 +89,88 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private const val AUDIO_ENGINE_BIND_ACTION = "com.lumpforge.audioengine.BIND"
+private const val AUDIO_ENGINE_API_VERSION_KEY = "com.lumpforge.audioengine.API_VERSION"
+private const val AUDIO_ENGINE_ID_KEY = "com.lumpforge.audioengine.ENGINE_ID"
+private const val AUDIO_ENGINE_NAME_KEY = "com.lumpforge.audioengine.ENGINE_NAME"
+private const val AUDIO_ENGINE_REQUIRES_SF2_KEY = "com.lumpforge.audioengine.REQUIRES_SF2"
+private const val AUDIO_ENGINE_SUPPORTED_API = 1
+
+private data class InstalledAudioEngine(
+    val packageName: String,
+    val serviceName: String,
+    val engineId: String,
+    val displayName: String,
+    val apiVersion: Int,
+    val requiresSoundFont: Boolean
+)
+
+private fun signingCertificateDigests(
+    packageManager: PackageManager,
+    packageName: String
+): Set<String> {
+    val packageInfo = packageManager.getPackageInfo(
+        packageName,
+        PackageManager.GET_SIGNING_CERTIFICATES
+    )
+    val signers = packageInfo.signingInfo?.apkContentsSigners
+        ?: return emptySet()
+    return signers.mapNotNull { signature ->
+        runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { byte -> "%02x".format(byte) }
+        }.getOrNull()
+    }.toSet()
+}
+
+private fun findInstalledAudioEngines(context: Context): List<InstalledAudioEngine> {
+    val packageManager = context.packageManager
+    val trustedSignatures = runCatching {
+        signingCertificateDigests(packageManager, context.packageName)
+    }.getOrDefault(emptySet())
+    if (trustedSignatures.isEmpty()) return emptyList()
+
+    return runCatching {
+        packageManager.queryIntentServices(
+            Intent(AUDIO_ENGINE_BIND_ACTION),
+            0
+        ).mapNotNull { resolveInfo ->
+            val service = resolveInfo.serviceInfo ?: return@mapNotNull null
+            val metadata = service.metaData ?: return@mapNotNull null
+            val apiVersion = metadata.getInt(AUDIO_ENGINE_API_VERSION_KEY, 0)
+            if (apiVersion != AUDIO_ENGINE_SUPPORTED_API) return@mapNotNull null
+
+            val pluginSignatures = runCatching {
+                signingCertificateDigests(packageManager, service.packageName)
+            }.getOrDefault(emptySet())
+            if (pluginSignatures.isEmpty() || pluginSignatures != trustedSignatures) {
+                return@mapNotNull null
+            }
+
+            val engineId = metadata.getString(AUDIO_ENGINE_ID_KEY)
+                ?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val displayName = metadata.getString(AUDIO_ENGINE_NAME_KEY)
+                ?.takeIf { it.isNotBlank() }
+                ?: packageManager.getApplicationLabel(service.applicationInfo).toString()
+
+            InstalledAudioEngine(
+                packageName = service.packageName,
+                serviceName = service.name,
+                engineId = engineId,
+                displayName = displayName,
+                apiVersion = apiVersion,
+                requiresSoundFont = metadata.getBoolean(
+                    AUDIO_ENGINE_REQUIRES_SF2_KEY,
+                    false
+                )
+            )
+        }.distinctBy { it.packageName to it.serviceName }
+            .sortedBy { it.displayName.lowercase(Locale.ROOT) }
+    }.getOrDefault(emptyList())
 }
 
 private data class BrowserEntry(
@@ -117,11 +202,11 @@ private fun LumpForgeApp() {
     var soundFontDisplayName by remember {
         mutableStateOf(audioPreferences.getString("soundfont_name", null))
     }
-    var externalAudioPluginUri by remember {
-        mutableStateOf(audioPreferences.getString("external_audio_plugin_uri", null))
+    var installedAudioEngines by remember {
+        mutableStateOf(findInstalledAudioEngines(context))
     }
-    var externalAudioPluginName by remember {
-        mutableStateOf(audioPreferences.getString("external_audio_plugin_name", null))
+    var audioPluginInstallMessage by remember {
+        mutableStateOf("Los complementos se instalan por separado; LumpForge no descarga motores.")
     }
     var showAudioSettings by remember { mutableStateOf(false) }
     var midiPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -396,25 +481,39 @@ private fun LumpForgeApp() {
     ) { uri ->
         if (uri != null) {
             try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
                 val displayName = SoundFontFileManager.displayName(context, uri)
-                require(displayName.endsWith(".lfplugin", ignoreCase = true)) {
-                    "Selecciona un paquete de complemento LumpForge (.lfplugin)."
+                require(displayName.endsWith(".apk", ignoreCase = true)) {
+                    "Selecciona el APK de un complemento de audio."
                 }
-                externalAudioPluginUri = uri.toString()
-                externalAudioPluginName = displayName
-                audioPreferences.edit()
-                    .putString("external_audio_plugin_uri", uri.toString())
-                    .putString("external_audio_plugin_name", displayName)
-                    .apply()
-                previewMessage = "Paquete de audio seleccionado: $displayName."
+                if (!context.packageManager.canRequestPackageInstalls()) {
+                    val permissionIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    context.startActivity(permissionIntent)
+                    audioPluginInstallMessage =
+                        "Autoriza a LumpForge a solicitar instalaciones externas en Android y vuelve a seleccionar el APK."
+                } else {
+                    val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                    }
+                    context.startActivity(installIntent)
+                    audioPluginInstallMessage =
+                        "Se abrió el instalador de Android para $displayName. Confirma la instalación allí y después actualiza la lista."
+                }
             } catch (error: Exception) {
-                previewMessage = error.localizedMessage
-                    ?: "No se pudo seleccionar el complemento de audio."
+                audioPluginInstallMessage = error.localizedMessage
+                    ?: "No se pudo abrir el instalador del complemento."
+                previewMessage = audioPluginInstallMessage
             }
+        }
+    }
+
+    LaunchedEffect(showAudioSettings) {
+        if (showAudioSettings) {
+            installedAudioEngines = findInstalledAudioEngines(context)
         }
     }
 
@@ -1266,23 +1365,57 @@ private fun LumpForgeApp() {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Los complementos se seleccionan desde el almacenamiento del teléfono. LumpForge no los descarga.",
+                        "Los motores externos se instalan como aplicaciones auxiliares. LumpForge no descarga ni ejecuta bibliotecas desde el almacenamiento.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        "Complemento externo: ${externalAudioPluginName ?: "Ninguno seleccionado"}"
-                    )
+                    Text("Motores externos compatibles", fontWeight = FontWeight.SemiBold)
+                    if (installedAudioEngines.isEmpty()) {
+                        Text(
+                            "No hay motores externos compatibles instalados. Cuando estén disponibles, podrás instalarlos desde un APK descargado manualmente.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        installedAudioEngines.forEach { engine ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(engine.displayName, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${engine.engineId} · API ${engine.apiVersion} · " +
+                                        (if (engine.requiresSoundFont) "requiere .sf2" else "no requiere .sf2"),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Text(
+                                    engine.packageName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                     OutlinedButton(
-                        onClick = { audioPluginPicker.launch(arrayOf("*/*")) },
+                        onClick = {
+                            installedAudioEngines = findInstalledAudioEngines(context)
+                        },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            if (externalAudioPluginName == null)
-                                "Seleccionar complemento (.lfplugin)"
-                            else "Cambiar complemento"
-                        )
+                        Text("Actualizar lista de complementos")
                     }
+                    OutlinedButton(
+                        onClick = {
+                            audioPluginPicker.launch(
+                                arrayOf("application/vnd.android.package-archive")
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Seleccionar APK de complemento")
+                    }
+                    Text(
+                        audioPluginInstallMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         "SoundFont: ${soundFontDisplayName ?: "Ninguno seleccionado"}"
                     )
