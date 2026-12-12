@@ -189,7 +189,7 @@ private fun LumpForgeApp() {
                     playingMusicWadUri = null
                     musicPlaybackState = "completed"
                     withContext(Dispatchers.IO) {
-                        runCatching { player.close() }
+                        runCatching { player.release() }
                     }
                     finishedFile?.delete()
                     previewMessage = "Reproducción musical finalizada."
