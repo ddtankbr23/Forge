@@ -1,19 +1,20 @@
-name: Android APK
+name: LumpForge Release APK
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build debug APK
+  build-release:
+    name: Build signed Release APK
     runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,13 +30,42 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Build APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Prepare release signing key
+        shell: bash
+        run: |
+          set -euo pipefail
+          for secret_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "::error::Missing GitHub Actions secret: ${secret_name}"
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/LumpForge-release-key.jks"
+          test -s "$RUNNER_TEMP/LumpForge-release-key.jks"
+          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/LumpForge-release-key.jks" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Build signed Release APK
+        run: >
+          gradle --no-daemon :app:assembleRelease
+          -PRELEASE_STORE_FILE="$RELEASE_STORE_FILE"
+          -PRELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
+          -PRELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS"
+          -PRELEASE_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+          "$APKSIGNER" verify --verbose "$APK"
+
+      - name: Upload signed Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: LumpForge-debug-${{ github.sha }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: LumpForge-release-${{ github.sha }}
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30

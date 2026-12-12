@@ -64,8 +64,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.MediaPlayer
 import androidx.documentfile.provider.DocumentFile
-import dev.kotlinds.fluidsynthkmp.MidiFilePlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -117,7 +117,14 @@ private fun LumpForgeApp() {
     var soundFontDisplayName by remember {
         mutableStateOf(audioPreferences.getString("soundfont_name", null))
     }
-    var midiPlayer by remember { mutableStateOf<MidiFilePlayer?>(null) }
+    var externalAudioPluginUri by remember {
+        mutableStateOf(audioPreferences.getString("external_audio_plugin_uri", null))
+    }
+    var externalAudioPluginName by remember {
+        mutableStateOf(audioPreferences.getString("external_audio_plugin_name", null))
+    }
+    var showAudioSettings by remember { mutableStateOf(false) }
+    var midiPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var activeMidiFile by remember { mutableStateOf<File?>(null) }
     var musicPlaybackMonitor by remember { mutableStateOf<Job?>(null) }
     var musicPlaybackState by remember { mutableStateOf("stopped") }
@@ -159,13 +166,13 @@ private fun LumpForgeApp() {
         if (player != null) {
             withContext(Dispatchers.IO) {
                 runCatching { player.stop() }
-                runCatching { player.close() }
+                runCatching { player.release() }
             }
         }
         midiFile?.delete()
     }
 
-    fun watchMusicPlayback(player: MidiFilePlayer) {
+    fun watchMusicPlayback(player: MediaPlayer) {
         musicPlaybackMonitor?.cancel()
         musicPlaybackMonitor = coroutineScope.launch {
             delay(350)
@@ -303,7 +310,7 @@ private fun LumpForgeApp() {
                     musicPlaybackMonitor?.cancel()
                     musicPlaybackMonitor = null
                     try {
-                        withContext(Dispatchers.IO) { currentPlayer.pause() }
+                        currentPlayer.pause()
                         musicPlaybackState = "paused"
                         previewMessage = "Música en pausa."
                     } catch (error: Exception) {
@@ -315,9 +322,9 @@ private fun LumpForgeApp() {
 
                 currentPlayer != null && musicPlaybackState == "paused" -> {
                     try {
-                        withContext(Dispatchers.IO) { currentPlayer.play() }
+                        currentPlayer.start()
                         musicPlaybackState = "playing"
-                        previewMessage = "Reanudando música con ${soundFontDisplayName ?: "SoundFont"}."
+                        previewMessage = "Reanudando música con el reproductor MIDI de Android."
                         watchMusicPlayback(currentPlayer)
                     } catch (error: Exception) {
                         stopCurrentMusic()
@@ -327,44 +334,33 @@ private fun LumpForgeApp() {
                 }
 
                 else -> {
-                    val selectedSoundFont = soundFontUriString
-                    val selectedSoundFontName = soundFontDisplayName
                     val midiBytes = musicMidiBytes
                     val musicName = selectedLump?.name ?: "DoomMusic"
                     val musicIndex = selectedLump?.index ?: -1
                     val wadUri = openedWad?.document?.uri?.toString()
 
-                    if (selectedSoundFont == null || selectedSoundFontName == null) {
-                        previewMessage = "Primero selecciona un SoundFont (.sf2)."
-                        return@launch
-                    }
                     if (midiBytes == null) {
                         previewMessage = "La pista musical todavía no está preparada."
                         return@launch
                     }
 
                     musicPlaybackState = "loading"
-                    previewMessage = "Cargando SoundFont y preparando el sintetizador…"
+                    previewMessage = "Preparando el reproductor MIDI de Android…"
                     try {
                         val prepared = withContext(Dispatchers.IO) {
-                            val soundFontFile = SoundFontFileManager.copyToPrivateStorage(
-                                context,
-                                Uri.parse(selectedSoundFont),
-                                selectedSoundFontName
-                            )
                             val midiFile = SoundFontFileManager.writeMidiToCache(
                                 context,
                                 musicName,
                                 musicIndex,
                                 midiBytes
                             )
+                            val player = MediaPlayer()
                             try {
-                                MidiFilePlayer(
-                                    soundFontFile.absolutePath,
-                                    midiFile.absolutePath,
-                                    44_100
-                                ) to midiFile
+                                player.setDataSource(midiFile.absolutePath)
+                                player.prepare()
+                                player to midiFile
                             } catch (error: Exception) {
+                                runCatching { player.release() }
                                 midiFile.delete()
                                 throw error
                             }
@@ -374,14 +370,14 @@ private fun LumpForgeApp() {
                         activeMidiFile = prepared.second
                         playingMusicIndex = musicIndex
                         playingMusicWadUri = wadUri
-                        withContext(Dispatchers.IO) { prepared.first.play() }
+                        prepared.first.start()
                         musicPlaybackState = "playing"
-                        previewMessage = "Reproduciendo música con $selectedSoundFontName."
+                        previewMessage = "Reproduciendo MIDI con Android."
                         watchMusicPlayback(prepared.first)
                     } catch (error: Exception) {
                         stopCurrentMusic()
                         previewMessage = error.localizedMessage
-                            ?: "No se pudo iniciar el sintetizador FluidSynth."
+                            ?: "Android no pudo reproducir esta pista MIDI."
                     }
                 }
             }
@@ -392,6 +388,33 @@ private fun LumpForgeApp() {
         coroutineScope.launch {
             stopCurrentMusic()
             previewMessage = "Reproducción musical detenida."
+        }
+    }
+
+    val audioPluginPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                val displayName = SoundFontFileManager.displayName(context, uri)
+                require(displayName.endsWith(".lfplugin", ignoreCase = true)) {
+                    "Selecciona un paquete de complemento LumpForge (.lfplugin)."
+                }
+                externalAudioPluginUri = uri.toString()
+                externalAudioPluginName = displayName
+                audioPreferences.edit()
+                    .putString("external_audio_plugin_uri", uri.toString())
+                    .putString("external_audio_plugin_name", displayName)
+                    .apply()
+                previewMessage = "Paquete de audio seleccionado: $displayName."
+            } catch (error: Exception) {
+                previewMessage = error.localizedMessage
+                    ?: "No se pudo seleccionar el complemento de audio."
+            }
         }
     }
 
@@ -993,6 +1016,9 @@ private fun LumpForgeApp() {
                     }
                 },
                 actions = {
+                    TextButton(onClick = { showAudioSettings = true }) {
+                        Text("Ajustes")
+                    }
                     TextButton(onClick = { folderPicker.launch(null) }) {
                         Text("Elegir carpeta")
                     }
@@ -1142,10 +1168,8 @@ private fun LumpForgeApp() {
                         onToggleSoundPlayback = toggleSoundPlayback,
                         musicDetails = musicDetails,
                         canExportMusic = musicMidiBytes != null,
-                        soundFontName = soundFontDisplayName,
-                        canPlayMusic = musicMidiBytes != null && soundFontUriString != null,
+                        canPlayMusic = musicMidiBytes != null,
                         musicPlaybackState = musicPlaybackState,
-                        onPickSoundFont = { soundFontPicker.launch(arrayOf("*/*")) },
                         onToggleMusicPlayback = toggleMusicPlayback,
                         onStopMusicPlayback = stopMusicPlayback,
                         onExportMusic = {
@@ -1230,6 +1254,62 @@ private fun LumpForgeApp() {
             }
         }
     }
+
+    if (showAudioSettings) {
+        AlertDialog(
+            onDismissRequest = { showAudioSettings = false },
+            title = { Text("Ajustes de audio") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Reproductor MIDI predeterminado: Android integrado.",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Los complementos se seleccionan desde el almacenamiento del teléfono. LumpForge no los descarga.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Complemento externo: ${externalAudioPluginName ?: "Ninguno seleccionado"}"
+                    )
+                    OutlinedButton(
+                        onClick = { audioPluginPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (externalAudioPluginName == null)
+                                "Seleccionar complemento (.lfplugin)"
+                            else "Cambiar complemento"
+                        )
+                    }
+                    Text(
+                        "SoundFont: ${soundFontDisplayName ?: "Ninguno seleccionado"}"
+                    )
+                    OutlinedButton(
+                        onClick = { soundFontPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            if (soundFontDisplayName == null)
+                                "Seleccionar SoundFont (.sf2)"
+                            else "Cambiar SoundFont"
+                        )
+                    }
+                    Text(
+                        "El archivo .sf2 solo será necesario para los motores que lo admitan. El cargador de complementos externos se incorporará en la siguiente etapa.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAudioSettings = false }) {
+                    Text("Cerrar")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1244,10 +1324,8 @@ private fun WadContents(
     playingSoundIndex: Int?,
     musicDetails: String?,
     canExportMusic: Boolean,
-    soundFontName: String?,
     canPlayMusic: Boolean,
     musicPlaybackState: String,
-    onPickSoundFont: () -> Unit,
     onToggleMusicPlayback: () -> Unit,
     onStopMusicPlayback: () -> Unit,
     onSelect: (WadLump) -> Unit,
@@ -1344,18 +1422,9 @@ private fun WadContents(
                             )
                         }
                         Text(
-                            "SoundFont: ${soundFontName ?: "Ninguno seleccionado"}",
+                            "Reproductor MIDI: Android (integrado)",
                             fontWeight = FontWeight.SemiBold
                         )
-                        OutlinedButton(
-                            onClick = onPickSoundFont,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                if (soundFontName == null) "Elegir SoundFont (.sf2)"
-                                else "Cambiar SoundFont"
-                            )
-                        }
                         OutlinedButton(
                             onClick = onToggleMusicPlayback,
                             enabled = canPlayMusic && musicPlaybackState != "loading",
@@ -1365,7 +1434,7 @@ private fun WadContents(
                                 when (musicPlaybackState) {
                                     "playing" -> "Pausar música"
                                     "paused" -> "Reanudar música"
-                                    "loading" -> "Preparando sintetizador…"
+                                    "loading" -> "Preparando MIDI…"
                                     else -> "Reproducir música"
                                 }
                             )
@@ -1387,7 +1456,7 @@ private fun WadContents(
                             Text("Exportar pista MIDI")
                         }
                         Text(
-                            "El SoundFont se selecciona desde el almacenamiento y se conserva para futuras sesiones. No se incluye ningún banco de sonidos en la APK.",
+                            "La reproducción predeterminada utiliza el banco de instrumentos del sistema Android. Los complementos externos y sus SoundFonts se configuran desde Ajustes.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -1,14 +1,9 @@
 # Third-party notices
 
-## fluidsynth-kmp 1.0.0
+## Android system MIDI playback
 
-LumpForge uses `dev.kotlinds:fluidsynth-kmp:1.0.0` for Android MIDI synthesis with user-selected SoundFont 2 (`.sf2`) files.
+The default MIDI playback path uses Android's built-in media framework. LumpForge does not bundle FluidSynth, TinySoundFont, a MIDI synthesizer binary, or a SoundFont bank in the main APK.
 
-- Kotlin wrapper: Apache License 2.0.
-- Bundled FluidSynth native libraries: GNU Lesser General Public License v2.1 (LGPL-2.1).
-- Upstream project: https://github.com/kotlinds/fluidsynth-kmp
-- FluidSynth project and license: https://github.com/FluidSynth/fluidsynth
+## Optional audio add-ons
 
-The SoundFont bank is selected and supplied by the user; LumpForge does not bundle a SoundFont.
-
-Before distributing a release build, retain the upstream license texts and notices and review the LGPL obligations for the exact native binaries shipped with the APK. The FluidSynth libraries are dynamically linked as shared Android libraries; do not modify or statically merge them without reviewing the corresponding license requirements.
+External audio engines are user-selected packages. Each add-on must include its own license and third-party notices, which must be reviewed and preserved when redistributing that add-on. Optional add-ons and user-provided SoundFont (.sf2) files are not bundled in the main LumpForge APK.
