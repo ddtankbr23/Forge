@@ -66,12 +66,14 @@ jobs:
           test -n "$ENGINE_APK"
           "$APKSIGNER" verify --verbose "$MAIN_APK"
           "$APKSIGNER" verify --verbose "$ENGINE_APK"
-          MAIN_CERT="$("$APKSIGNER" verify --print-certs "$MAIN_APK" | grep 'Signer #1 certificate SHA-256 digest' | sed 's/^[^:]*: //')"
-          ENGINE_CERT="$("$APKSIGNER" verify --print-certs "$ENGINE_APK" | grep 'Signer #1 certificate SHA-256 digest' | sed 's/^[^:]*: //')"
+          MAIN_CERT="$("$APKSIGNER" verify --print-certs "$MAIN_APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2}')"
+          ENGINE_CERT="$("$APKSIGNER" verify --print-certs "$ENGINE_APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2}')"
+          echo "Main APK signing certificate SHA-256: $MAIN_CERT"
+          echo "FluidSynth APK signing certificate SHA-256: $ENGINE_CERT"
           test -n "$MAIN_CERT"
           test -n "$ENGINE_CERT"
           test "$MAIN_CERT" = "$ENGINE_CERT"
-          echo "Main app and FluidSynth add-on use the same signing certificate: $MAIN_CERT"
+          echo "Main app and FluidSynth add-on use the same signing certificate."
 
       - name: Upload signed Release APK
         uses: actions/upload-artifact@v4

@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val releaseStoreFile = providers.gradleProperty("RELEASE_STORE_FILE").orNull
-val releaseStorePassword = providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull
-val releaseKeyAlias = providers.gradleProperty("RELEASE_KEY_ALIAS").orNull
-val releaseKeyPassword = providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull
+val releaseStoreFile = rootProject.providers.gradleProperty("RELEASE_STORE_FILE").orNull
+val releaseStorePassword = rootProject.providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull
+val releaseKeyAlias = rootProject.providers.gradleProperty("RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = rootProject.providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull
 val releaseSigningConfigured = listOf(
     releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword
 ).all { !it.isNullOrBlank() }
