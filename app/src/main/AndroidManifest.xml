@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission
+        android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <queries>
         <intent>

@@ -136,7 +136,7 @@ private fun findInstalledAudioEngines(context: Context): List<InstalledAudioEngi
     return runCatching {
         packageManager.queryIntentServices(
             Intent(AUDIO_ENGINE_BIND_ACTION),
-            0
+            PackageManager.GET_META_DATA
         ).mapNotNull { resolveInfo ->
             val service = resolveInfo.serviceInfo ?: return@mapNotNull null
             val metadata = service.metaData ?: return@mapNotNull null
@@ -208,6 +208,10 @@ private fun LumpForgeApp() {
     var audioPluginInstallMessage by remember {
         mutableStateOf("Los complementos se instalan por separado; LumpForge no descarga motores.")
     }
+    var selectedAudioEnginePackage by remember {
+        mutableStateOf(audioPreferences.getString("selected_audio_engine_package", null))
+    }
+    var audioEngineClient by remember { mutableStateOf<AudioEngineClient?>(null) }
     var showAudioSettings by remember { mutableStateOf(false) }
     var midiPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var activeMidiFile by remember { mutableStateOf<File?>(null) }
@@ -241,6 +245,9 @@ private fun LumpForgeApp() {
     suspend fun stopCurrentMusic() {
         musicPlaybackMonitor?.cancel()
         musicPlaybackMonitor = null
+        val remoteEngine = audioEngineClient
+        audioEngineClient = null
+        remoteEngine?.stop()
         val player = midiPlayer
         midiPlayer = null
         val midiFile = activeMidiFile
@@ -294,6 +301,8 @@ private fun LumpForgeApp() {
                 runCatching { player.stop() }
                 runCatching { player.release() }
             }
+            audioEngineClient?.close()
+            audioEngineClient = null
             activeMidiFile?.delete()
         }
     }
@@ -389,8 +398,21 @@ private fun LumpForgeApp() {
 
     val toggleMusicPlayback: () -> Unit = {
         coroutineScope.launch {
+            val remoteEngine = audioEngineClient
             val currentPlayer = midiPlayer
             when {
+                remoteEngine != null && musicPlaybackState == "playing" -> {
+                    remoteEngine.pause()
+                    musicPlaybackState = "paused"
+                    previewMessage = "FluidSynth: música en pausa."
+                }
+
+                remoteEngine != null && musicPlaybackState == "paused" -> {
+                    remoteEngine.resume()
+                    musicPlaybackState = "playing"
+                    previewMessage = "FluidSynth: reanudando música."
+                }
+
                 currentPlayer != null && musicPlaybackState == "playing" -> {
                     musicPlaybackMonitor?.cancel()
                     musicPlaybackMonitor = null
@@ -429,40 +451,124 @@ private fun LumpForgeApp() {
                         return@launch
                     }
 
-                    musicPlaybackState = "loading"
-                    previewMessage = "Preparando el reproductor MIDI de Android…"
-                    try {
-                        val prepared = withContext(Dispatchers.IO) {
-                            val midiFile = SoundFontFileManager.writeMidiToCache(
-                                context,
-                                musicName,
-                                musicIndex,
-                                midiBytes
-                            )
-                            val player = MediaPlayer()
-                            try {
-                                player.setDataSource(midiFile.absolutePath)
-                                player.prepare()
-                                player to midiFile
-                            } catch (error: Exception) {
-                                runCatching { player.release() }
-                                midiFile.delete()
-                                throw error
-                            }
+                    val selectedEngine = selectedAudioEnginePackage?.let { packageName ->
+                        installedAudioEngines.firstOrNull { it.packageName == packageName }
+                    }
+                    if (selectedAudioEnginePackage != null && selectedEngine == null) {
+                        selectedAudioEnginePackage = null
+                        audioPreferences.edit().remove("selected_audio_engine_package").apply()
+                        previewMessage = "El motor seleccionado ya no está instalado. Se usará Android MIDI."
+                    }
+
+                    if (selectedEngine != null) {
+                        val sf2UriText = soundFontUriString
+                        if (selectedEngine.requiresSoundFont && sf2UriText.isNullOrBlank()) {
+                            previewMessage = "FluidSynth necesita un SoundFont .sf2. Selecciónalo en Ajustes de audio."
+                            return@launch
                         }
 
-                        midiPlayer = prepared.first
-                        activeMidiFile = prepared.second
-                        playingMusicIndex = musicIndex
-                        playingMusicWadUri = wadUri
-                        prepared.first.start()
-                        musicPlaybackState = "playing"
-                        previewMessage = "Reproduciendo MIDI con Android."
-                        watchMusicPlayback(prepared.first)
-                    } catch (error: Exception) {
-                        stopCurrentMusic()
-                        previewMessage = error.localizedMessage
-                            ?: "Android no pudo reproducir esta pista MIDI."
+                        musicPlaybackState = "loading"
+                        previewMessage = "Preparando ${selectedEngine.displayName}…"
+                        try {
+                            val midiFile = withContext(Dispatchers.IO) {
+                                SoundFontFileManager.writeMidiToCache(
+                                    context,
+                                    musicName,
+                                    musicIndex,
+                                    midiBytes
+                                )
+                            }
+                            activeMidiFile = midiFile
+                            playingMusicIndex = musicIndex
+                            playingMusicWadUri = wadUri
+
+                            val client = AudioEngineClient(context) { event, detail ->
+                                when (event) {
+                                    101 -> {
+                                        musicPlaybackState = "playing"
+                                        previewMessage = "Reproduciendo MIDI con ${selectedEngine.displayName}."
+                                    }
+                                    102 -> {
+                                        musicPlaybackState = "paused"
+                                        previewMessage = "${selectedEngine.displayName}: música en pausa."
+                                    }
+                                    103 -> {
+                                        musicPlaybackState = "stopped"
+                                        previewMessage = "Reproducción detenida."
+                                    }
+                                    104 -> {
+                                        musicPlaybackState = "completed"
+                                        previewMessage = "Reproducción musical finalizada."
+                                        activeMidiFile?.delete()
+                                        activeMidiFile = null
+                                        audioEngineClient?.finish()
+                                        audioEngineClient = null
+                                    }
+                                    199 -> {
+                                        musicPlaybackState = "stopped"
+                                        previewMessage = detail
+                                            ?: "El complemento ${selectedEngine.displayName} informó un error."
+                                        activeMidiFile?.delete()
+                                        activeMidiFile = null
+                                        audioEngineClient?.finish()
+                                        audioEngineClient = null
+                                    }
+                                }
+                            }
+                            audioEngineClient = client
+                            val started = client.start(
+                                packageName = selectedEngine.packageName,
+                                midiFile = midiFile,
+                                soundFontUri = sf2UriText?.let { Uri.parse(it) } ?: Uri.EMPTY
+                            )
+                            if (!started) {
+                                client.close()
+                                audioEngineClient = null
+                                activeMidiFile?.delete()
+                                activeMidiFile = null
+                                musicPlaybackState = "stopped"
+                            }
+                        } catch (error: Exception) {
+                            stopCurrentMusic()
+                            previewMessage = error.localizedMessage
+                                ?: "No se pudo iniciar el complemento ${selectedEngine.displayName}."
+                        }
+                    } else {
+                        musicPlaybackState = "loading"
+                        previewMessage = "Preparando el reproductor MIDI de Android…"
+                        try {
+                            val prepared = withContext(Dispatchers.IO) {
+                                val midiFile = SoundFontFileManager.writeMidiToCache(
+                                    context,
+                                    musicName,
+                                    musicIndex,
+                                    midiBytes
+                                )
+                                val player = MediaPlayer()
+                                try {
+                                    player.setDataSource(midiFile.absolutePath)
+                                    player.prepare()
+                                    player to midiFile
+                                } catch (error: Exception) {
+                                    runCatching { player.release() }
+                                    midiFile.delete()
+                                    throw error
+                                }
+                            }
+
+                            midiPlayer = prepared.first
+                            activeMidiFile = prepared.second
+                            playingMusicIndex = musicIndex
+                            playingMusicWadUri = wadUri
+                            prepared.first.start()
+                            musicPlaybackState = "playing"
+                            previewMessage = "Reproduciendo MIDI con Android."
+                            watchMusicPlayback(prepared.first)
+                        } catch (error: Exception) {
+                            stopCurrentMusic()
+                            previewMessage = error.localizedMessage
+                                ?: "Android no pudo reproducir esta pista MIDI."
+                        }
                     }
                 }
             }
@@ -1369,6 +1475,30 @@ private fun LumpForgeApp() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text("Motor MIDI seleccionado", fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Android integrado")
+                            Text(
+                                "Reproductor predeterminado; no necesita SoundFont.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                coroutineScope.launch { stopCurrentMusic() }
+                                selectedAudioEnginePackage = null
+                                audioPreferences.edit().remove("selected_audio_engine_package").apply()
+                            }
+                        ) {
+                            Text(if (selectedAudioEnginePackage == null) "En uso" else "Usar")
+                        }
+                    }
                     Text("Motores externos compatibles", fontWeight = FontWeight.SemiBold)
                     if (installedAudioEngines.isEmpty()) {
                         Text(
@@ -1390,6 +1520,21 @@ private fun LumpForgeApp() {
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                TextButton(
+                                    onClick = {
+                                        coroutineScope.launch { stopCurrentMusic() }
+                                        selectedAudioEnginePackage = engine.packageName
+                                        audioPreferences.edit()
+                                            .putString("selected_audio_engine_package", engine.packageName)
+                                            .apply()
+                                    }
+                                ) {
+                                    Text(
+                                        if (selectedAudioEnginePackage == engine.packageName)
+                                            "En uso"
+                                        else "Usar ${engine.displayName}"
+                                    )
+                                }
                             }
                         }
                     }
@@ -1430,7 +1575,7 @@ private fun LumpForgeApp() {
                         )
                     }
                     Text(
-                        "El archivo .sf2 solo será necesario para los motores que lo admitan. El cargador de complementos externos se incorporará en la siguiente etapa.",
+                        "FluidSynth utiliza el .sf2 seleccionado y procesa la pista en su aplicación auxiliar. Android integrado no necesita banco de sonidos.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
