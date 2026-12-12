@@ -46,9 +46,9 @@ jobs:
           test -s "$RUNNER_TEMP/LumpForge-release-key.jks"
           echo "RELEASE_STORE_FILE=$RUNNER_TEMP/LumpForge-release-key.jks" >> "$GITHUB_ENV"
 
-      - name: Build signed Release APK
+      - name: Build signed Release APKs
         run: >
-          gradle --no-daemon :app:assembleRelease
+          gradle --no-daemon :app:assembleRelease :fluidsynth-addon:assembleRelease
           -PRELEASE_STORE_FILE="$RELEASE_STORE_FILE"
           -PRELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
           -PRELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS"
@@ -58,16 +58,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
-          test -n "$APK"
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --verbose "$APK"
+          MAIN_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          ENGINE_APK="$(find fluidsynth-addon/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          test -n "$MAIN_APK"
+          test -n "$ENGINE_APK"
+          "$APKSIGNER" verify --verbose "$MAIN_APK"
+          "$APKSIGNER" verify --verbose "$ENGINE_APK"
+          MAIN_CERT="$("$APKSIGNER" verify --print-certs "$MAIN_APK" | grep 'Signer #1 certificate SHA-256 digest' | head -n 1)"
+          ENGINE_CERT="$("$APKSIGNER" verify --print-certs "$ENGINE_APK" | grep 'Signer #1 certificate SHA-256 digest' | head -n 1)"
+          test -n "$MAIN_CERT"
+          test "$MAIN_CERT" = "$ENGINE_CERT"
+          echo "Main app and FluidSynth add-on use the same signing certificate."
 
       - name: Upload signed Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LumpForge-release-${{ github.sha }}
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            fluidsynth-addon/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30

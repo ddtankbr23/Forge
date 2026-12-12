@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE" />
+    <application
+        android:allowBackup="false"
+        android:hasCode="true"
+        android:label="LumpForge FluidSynth Engine"
+        android:supportsRtl="true">
+        <service
+            android:name=".FluidSynthEngineService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="com.lumpforge.permission.BIND_AUDIO_ENGINE">
+            <intent-filter>
+                <action android:name="com.lumpforge.audioengine.BIND" />
+            </intent-filter>
+            <meta-data android:name="com.lumpforge.audioengine.API_VERSION" android:value="1" />
+            <meta-data android:name="com.lumpforge.audioengine.ENGINE_ID" android:value="fluidsynth" />
+            <meta-data android:name="com.lumpforge.audioengine.ENGINE_NAME" android:value="FluidSynth" />
+            <meta-data android:name="com.lumpforge.audioengine.REQUIRES_SF2" android:value="true" />
+        </service>
+    </application>
+</manifest>

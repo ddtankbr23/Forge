@@ -1,39 +1,23 @@
-# LumpForge optional audio engines
+# LumpForge audio engine companion APKs
 
-## Default playback
+## FluidSynth companion
+- Package: `com.lumpforge.addon.fluidsynth`
+- Engine ID: `fluidsynth`
+- API version: `1`
+- Minimum Android: 11 (API 30)
+- ABI: `arm64-v8a`
+- Requires a user-selected `.sf2` SoundFont.
+- Dependency: `dev.kotlinds:fluidsynth-kmp:1.0.0`.
 
-The main LumpForge APK uses Android's built-in MIDI media support by default. It does not bundle FluidSynth, TinySoundFont, or SoundFont banks.
+The companion is a separate Android APK signed with the same Release key as LumpForge. FluidSynth and its native dependencies are not bundled in the main app.
 
-## Optional engines are separate Android applications
+## IPC protocol
+The add-on exports `com.lumpforge.audioengine.BIND` and uses Android Messenger IPC. Commands: PLAY (1), PAUSE (2), RESUME (3), STOP (4). Events: STARTED (101), PAUSED (102), STOPPED (103), COMPLETED (104), ERROR (199).
 
-FluidSynth and TinySoundFont will be distributed as separate, optional Android APKs. They are not downloaded by LumpForge and are not bundled in the main application.
+MIDI and SoundFont data are passed with read-only ParcelFileDescriptors. The add-on copies them into its own private cache; no executable library is loaded from shared storage.
 
-The user downloads an add-on APK manually (for example, from this repository's GitHub Releases) and selects it from **Settings > Audio**. LumpForge opens the standard Android package installer; Android asks the user to approve installation. The add-on runs as a separate application in its own Android sandbox. LumpForge does not extract or dynamically load executable libraries from shared storage.
+## Trust and permission
+LumpForge declares `com.lumpforge.permission.BIND_AUDIO_ENGINE` with signature protection. The add-on requests that permission and must be signed with the same certificate. LumpForge also checks the signing-certificate digest when discovering engines.
 
-## Engine discovery contract
-
-An add-on APK must:
-
-- Use the first supported ABI, `arm64-v8a`.
-- Be signed with the same release signing certificate as LumpForge.
-- Export a service with action `com.lumpforge.audioengine.BIND`.
-- Declare these service metadata entries:
-  - `com.lumpforge.audioengine.API_VERSION` = integer `1`.
-  - `com.lumpforge.audioengine.ENGINE_ID` = stable engine identifier, such as `fluidsynth` or `tinysoundfont`.
-  - `com.lumpforge.audioengine.ENGINE_NAME` = display name.
-  - `com.lumpforge.audioengine.REQUIRES_SF2` = boolean.
-- Provide the documented Binder API. The API will pass MIDI and optional SoundFont files using file descriptors rather than copying large assets into the main application.
-
-LumpForge discovers compatible add-ons through the declared service action and checks that their APK signing certificate matches its own before listing them. Unknown, unsigned, or differently signed services are ignored.
-
-## SoundFonts
-
-SoundFont banks (`.sf2`) are selected separately through **Settings > Audio**. A bank is optional for Android's built-in MIDI player and is only passed to an external engine that declares `REQUIRES_SF2 = true`.
-
-## Installation permission
-
-Selecting an APK invokes Android's user-confirmed package installer. Android may ask the user to enable **Allow app installs** for LumpForge in system settings. No installation occurs silently.
-
-## GitHub Releases
-
-GitHub Releases may host versioned FluidSynth and TinySoundFont companion APKs for manual download. LumpForge does not access GitHub or download executable code itself.
+## Licensing
+The Kotlin wrapper is Apache-2.0. FluidSynth is LGPL-2.1. FluidSynth remains dynamically linked in the companion; preserve the applicable license and third-party notices when redistributing the add-on.
