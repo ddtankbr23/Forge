@@ -17,6 +17,12 @@ The interface takes inspiration from advanced file managers, but it is not inten
 - Optional audio engines will be separate APKs installed manually; they are not bundled in LumpForge.
 - Not intended for publication on Google Play; APKs are built for direct/manual installation.
 
+## Audio playback
+- Android's built-in MIDI player remains the default.
+- Optional FluidSynth audio engine is supplied as a separately signed companion APK.
+- The FluidSynth companion requires a user-selected SoundFont 2 (.sf2) file.
+- TinySoundFont remains planned as a separate optional engine.
+
 ## Current prototype
 - Select a folder through Android's Storage Access Framework.
 - Browse folders and list their files.
