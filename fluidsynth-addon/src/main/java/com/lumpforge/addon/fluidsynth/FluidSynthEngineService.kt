@@ -78,6 +78,8 @@ class FluidSynthEngineService : Service() {
                 releaseCurrentLocked()
                 val midiFile = File(cacheDir, "lumpforge-input.mid")
                 val soundFontFile = File(cacheDir, "lumpforge-input.sf2")
+                activeMidiFile = midiFile
+                activeSoundFontFile = soundFontFile
                 copyDescriptor(midiDescriptor, midiFile)
                 copyDescriptor(soundFontDescriptor, soundFontFile)
                 require(midiFile.length() >= 14L) { "El archivo MIDI recibido está incompleto." }
@@ -85,8 +87,6 @@ class FluidSynthEngineService : Service() {
 
                 val player = MidiFilePlayer(soundFontFile.absolutePath, midiFile.absolutePath, 44_100)
                 activePlayer = player
-                activeMidiFile = midiFile
-                activeSoundFontFile = soundFontFile
                 player.play {
                     serviceScope.launch {
                         operationMutex.withLock {
@@ -98,6 +98,9 @@ class FluidSynthEngineService : Service() {
             }
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Exception) {
+            runCatching {
+                operationMutex.withLock { releaseCurrentLocked() }
+            }
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR,
                 error.localizedMessage ?: "FluidSynth no pudo iniciar la reproducción.")
         }

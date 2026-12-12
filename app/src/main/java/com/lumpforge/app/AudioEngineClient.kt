@@ -43,6 +43,12 @@ class AudioEngineClient(
 
     private val incomingMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         onEvent(message.what, message.data?.getString(AudioEngineProtocol.KEY_MESSAGE))
+        if (message.what == AudioEngineProtocol.EVENT_STOPPED ||
+            message.what == AudioEngineProtocol.EVENT_COMPLETED ||
+            message.what == AudioEngineProtocol.EVENT_ERROR
+        ) {
+            disconnect(sendStop = false)
+        }
         true
     })
 
@@ -121,8 +127,8 @@ class AudioEngineClient(
     fun resume() = sendCommand(AudioEngineProtocol.CMD_RESUME)
 
     fun stop() {
+        // Keep the Messenger bound until the engine confirms that playback stopped.
         sendCommand(AudioEngineProtocol.CMD_STOP)
-        disconnect(sendStop = false)
     }
 
     fun finish() = disconnect(sendStop = false)
