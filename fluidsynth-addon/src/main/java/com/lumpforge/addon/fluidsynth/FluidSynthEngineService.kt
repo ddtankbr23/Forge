@@ -12,8 +12,11 @@ import android.os.ParcelFileDescriptor
 import dev.kotlinds.fluidsynthkmp.MidiFilePlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +44,8 @@ class FluidSynthEngineService : Service() {
     @Volatile private var activePlayer: MidiFilePlayer? = null
     @Volatile private var activeMidiFile: File? = null
     @Volatile private var activeSoundFontFile: File? = null
+    @Volatile private var playbackPaused = false
+    private var completionMonitor: Job? = null
 
     private val incomingMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -74,7 +79,9 @@ class FluidSynthEngineService : Service() {
                 "FluidSynth necesita un SoundFont .sf2. Selecciónalo en Ajustes de LumpForge."
             }
 
-            operationMutex.withLock {
+            val player = operationMutex.withLock {
+                completionMonitor?.cancel()
+                completionMonitor = null
                 releaseCurrentLocked()
                 val midiFile = File(cacheDir, "lumpforge-input.mid")
                 val soundFontFile = File(cacheDir, "lumpforge-input.sf2")
@@ -85,21 +92,25 @@ class FluidSynthEngineService : Service() {
                 require(midiFile.length() >= 14L) { "El archivo MIDI recibido está incompleto." }
                 require(soundFontFile.length() >= 12L) { "El SoundFont recibido está incompleto." }
 
-                val player = MidiFilePlayer(soundFontFile.absolutePath, midiFile.absolutePath, 44_100)
-                activePlayer = player
-                player.play {
-                    serviceScope.launch {
-                        operationMutex.withLock {
-                            if (activePlayer === player) releaseCurrentLocked()
-                        }
-                        sendEvent(replyTo, FluidSynthProtocol.EVENT_COMPLETED)
-                    }
-                }
+                val createdPlayer = MidiFilePlayer(
+                    soundFontFile.absolutePath,
+                    midiFile.absolutePath,
+                    44_100
+                )
+                activePlayer = createdPlayer
+                playbackPaused = false
+                createdPlayer.play()
+                createdPlayer
             }
+            startCompletionMonitor(player, replyTo)
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Exception) {
             runCatching {
-                operationMutex.withLock { releaseCurrentLocked() }
+                operationMutex.withLock {
+                    completionMonitor?.cancel()
+                    completionMonitor = null
+                    releaseCurrentLocked()
+                }
             }
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR,
                 error.localizedMessage ?: "FluidSynth no pudo iniciar la reproducción.")
@@ -108,7 +119,12 @@ class FluidSynthEngineService : Service() {
 
     private suspend fun handlePause(replyTo: Messenger?) {
         try {
-            operationMutex.withLock { activePlayer?.pause() }
+            operationMutex.withLock {
+                val player = activePlayer
+                    ?: throw IllegalStateException("No hay ninguna pista FluidSynth cargada.")
+                player.pause()
+                playbackPaused = true
+            }
             sendEvent(replyTo, FluidSynthProtocol.EVENT_PAUSED)
         } catch (error: Exception) {
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, error.localizedMessage)
@@ -117,16 +133,11 @@ class FluidSynthEngineService : Service() {
 
     private suspend fun handleResume(replyTo: Messenger?) {
         try {
-            val player = operationMutex.withLock {
-                activePlayer ?: throw IllegalStateException("No hay ninguna pista FluidSynth cargada.")
-            }
-            player.play {
-                serviceScope.launch {
-                    operationMutex.withLock {
-                        if (activePlayer === player) releaseCurrentLocked()
-                    }
-                    sendEvent(replyTo, FluidSynthProtocol.EVENT_COMPLETED)
-                }
+            operationMutex.withLock {
+                val player = activePlayer
+                    ?: throw IllegalStateException("No hay ninguna pista FluidSynth cargada.")
+                player.play()
+                playbackPaused = false
             }
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Exception) {
@@ -135,8 +146,45 @@ class FluidSynthEngineService : Service() {
     }
 
     private suspend fun handleStop(replyTo: Messenger?) {
-        operationMutex.withLock { releaseCurrentLocked() }
+        operationMutex.withLock {
+            completionMonitor?.cancel()
+            completionMonitor = null
+            releaseCurrentLocked()
+        }
         sendEvent(replyTo, FluidSynthProtocol.EVENT_STOPPED)
+    }
+
+    private fun startCompletionMonitor(player: MidiFilePlayer, replyTo: Messenger) {
+        completionMonitor?.cancel()
+        completionMonitor = serviceScope.launch {
+            delay(250)
+            while (isActive) {
+                val state = operationMutex.withLock {
+                    when {
+                        activePlayer !== player -> 0
+                        playbackPaused -> 1
+                        !player.isPlaying -> 2
+                        else -> 1
+                    }
+                }
+                if (state == 0) break
+                if (state == 2) {
+                    val completed = operationMutex.withLock {
+                        if (activePlayer === player && !playbackPaused && !player.isPlaying) {
+                            releaseCurrentLocked()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (completed) {
+                        sendEvent(replyTo, FluidSynthProtocol.EVENT_COMPLETED)
+                        break
+                    }
+                }
+                delay(180)
+            }
+        }
     }
 
     private fun copyDescriptor(descriptor: ParcelFileDescriptor, target: File) {
@@ -159,6 +207,7 @@ class FluidSynthEngineService : Service() {
         activeMidiFile = null
         activeSoundFontFile?.delete()
         activeSoundFontFile = null
+        playbackPaused = false
     }
 
     private fun sendEvent(target: Messenger?, event: Int, detail: String? = null) {
@@ -173,6 +222,8 @@ class FluidSynthEngineService : Service() {
     }
 
     override fun onDestroy() {
+        completionMonitor?.cancel()
+        completionMonitor = null
         runCatching {
             activePlayer?.let { player ->
                 runCatching { player.stop() }
