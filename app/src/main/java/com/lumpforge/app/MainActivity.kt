@@ -207,7 +207,7 @@ private fun LumpForgeApp() {
             musicPlaybackMonitor?.cancel()
             midiPlayer?.let { player ->
                 runCatching { player.stop() }
-                runCatching { player.close() }
+                runCatching { player.release() }
             }
             activeMidiFile?.delete()
         }
