@@ -2506,6 +2506,9 @@ private fun FastScrollbar(
         .coerceIn(0f, 1f)
     val thumbFraction = (visibleItems.toFloat() / totalItems).coerceIn(0.06f, 1f)
 
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val thumbColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)
+
     Canvas(
         modifier = modifier
             .width(24.dp)
@@ -2538,12 +2541,12 @@ private fun FastScrollbar(
         val thumbTop = (size.height - thumbHeight) * progress
 
         drawRect(
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            color = trackColor,
             topLeft = Offset((size.width - trackWidth) / 2f, 0f),
             size = Size(trackWidth, size.height)
         )
         drawRect(
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+            color = thumbColor,
             topLeft = Offset((size.width - thumbWidth) / 2f, thumbTop),
             size = Size(thumbWidth, thumbHeight)
         )
