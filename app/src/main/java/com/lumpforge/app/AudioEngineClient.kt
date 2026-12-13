@@ -49,6 +49,7 @@ class AudioEngineClient(
     private var playRequestTimeout: Runnable? = null
     private var pendingMidiFile: File? = null
     private var pendingSoundFontUri: Uri? = null
+    private var activeServiceIntent: Intent? = null
 
     private val incomingMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         if (message.what == AudioEngineProtocol.EVENT_STARTED ||
@@ -158,6 +159,7 @@ class AudioEngineClient(
             // Android exige un componente explícito al enlazar servicios.
             val serviceIntent = Intent(AudioEngineProtocol.ACTION_BIND)
                 .setComponent(ComponentName(packageName, normalizedServiceName))
+            activeServiceIntent = serviceIntent
 
             // Start it as a media-playback foreground service before binding.
             // If Android disallows foreground promotion in this context, still try
@@ -179,6 +181,7 @@ class AudioEngineClient(
                             AudioEngineProtocol.EVENT_ERROR,
                             "Android aceptó la solicitud, pero FluidSynth no entregó el vínculo en 15 segundos. El servicio pudo fallar al iniciarse. Revisa el APK del complemento."
                         )
+                        runCatching { appContext.stopService(serviceIntent) }
                         disconnect(sendStop = false)
                     }
                 }
@@ -258,6 +261,7 @@ class AudioEngineClient(
                         AudioEngineProtocol.EVENT_ERROR,
                         "FluidSynth recibió la pista pero no confirmó el inicio en 30 segundos. El motor nativo pudo bloquearse al cargar el SoundFont o el MIDI."
                     )
+                    runCatching { activeServiceIntent?.let(appContext::stopService) }
                     disconnect(sendStop = false)
                 }
             }
@@ -266,6 +270,7 @@ class AudioEngineClient(
         } catch (error: Exception) {
             val detail = error.localizedMessage
                 ?: "No se pudieron enviar MIDI y SoundFont al complemento."
+            runCatching { activeServiceIntent?.let(appContext::stopService) }
             disconnect(sendStop = false)
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
         } finally {
@@ -281,7 +286,7 @@ class AudioEngineClient(
         // A disconnected service cannot receive STOP. Close this binding cleanly;
         // a later play request will establish a fresh connection.
         if (remoteMessenger == null) {
-            disconnect(sendStop = false)
+            disconnect(sendStop = true)
             onEvent(AudioEngineProtocol.EVENT_STOPPED, "Reproducción detenida durante la reconexión.")
         } else {
             // Keep the Messenger bound until the engine confirms that playback stopped.
@@ -311,12 +316,18 @@ class AudioEngineClient(
         initialConnectionTimeout = null
         playRequestTimeout?.let(mainHandler::removeCallbacks)
         playRequestTimeout = null
-        if (sendStop) runCatching {
-            remoteMessenger?.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP))
+        if (sendStop) {
+            val remote = remoteMessenger
+            if (remote != null) {
+                runCatching { remote.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP)) }
+            } else {
+                runCatching { activeServiceIntent?.let(appContext::stopService) }
+            }
         }
         remoteMessenger = null
         pendingMidiFile = null
         pendingSoundFontUri = null
+        activeServiceIntent = null
         val currentConnection = connection
         connection = null
         if (isBound && currentConnection != null) {
