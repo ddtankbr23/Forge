@@ -11,7 +11,7 @@
 
 The companion is a separate Android APK signed with the same Release key as LumpForge. FluidSynth and its native dependencies are not bundled in the main app.
 
-The companion has no launcher activity or app-drawer icon. LumpForge starts it automatically through an explicit `bindService(BIND_AUTO_CREATE)` connection when the user plays MIDI with FluidSynth selected; no separate activation screen is required.
+The companion has no launcher activity or app-drawer icon. On a user-initiated MIDI Play action, LumpForge explicitly starts it with `startService()`, binds with `BIND_AUTO_CREATE`, and clears the started state after `onServiceConnected`. The live binding then owns the service lifetime; no activation screen or foreground notification is required.
 
 ## Playback lifecycle
 The Messenger handler snapshots the command code, reply messenger, and both `ParcelFileDescriptor` objects before returning. Android recycles incoming `Message` instances after handler dispatch; background coroutines must never retain or inspect the original `Message`. Pause, resume, stop, and play commands use the captured values.
