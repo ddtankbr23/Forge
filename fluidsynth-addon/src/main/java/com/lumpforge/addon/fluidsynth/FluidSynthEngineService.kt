@@ -15,6 +15,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.util.Log
 import dev.kotlinds.fluidsynthkmp.MidiFilePlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,11 +35,13 @@ private object FluidSynthProtocol {
     const val CMD_PAUSE = 2
     const val CMD_RESUME = 3
     const val CMD_STOP = 4
+    const val CMD_PING = 5
     const val EVENT_STARTED = 101
     const val EVENT_PAUSED = 102
     const val EVENT_STOPPED = 103
     const val EVENT_COMPLETED = 104
     const val EVENT_PROGRESS = 106
+    const val EVENT_PONG = 107
     const val EVENT_ERROR = 199
     const val KEY_MIDI_FD = "audioengine.midi.fd"
     const val KEY_SF2_FD = "audioengine.sf2.fd"
@@ -58,28 +61,64 @@ class FluidSynthEngineService : Service() {
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "lumpforge_fluidsynth_playback"
         private const val NOTIFICATION_ID = 4701
+        private const val TAG = "LumpForgeFluidSynth"
     }
 
     private val incomingMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
             val replyTo = message.replyTo
-            if (!isTrustedClient(message.sendingUid)) {
-                sendEvent(
-                    replyTo,
-                    FluidSynthProtocol.EVENT_ERROR,
-                    "Acceso denegado: FluidSynth solo acepta órdenes de una aplicación firmada con la misma clave."
-                )
+            val senderUid = message.sendingUid
+            Log.i(TAG, "Messenger recibió what=${message.what}, uid=$senderUid, replyTo=${replyTo != null}")
+
+            val trusted = runCatching { isTrustedClient(senderUid) }
+                .getOrElse { error ->
+                    Log.e(TAG, "No se pudo validar la firma del cliente", error)
+                    false
+                }
+            if (!trusted) {
+                val detail = "Acceso denegado: UID=$senderUid; la firma del cliente no coincide con FluidSynth."
+                Log.e(TAG, detail)
+                sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, detail)
+                runCatching { updatePlaybackNotification("IPC rejected: signature check failed") }
                 return@Handler true
             }
-            serviceScope.launch {
-                when (message.what) {
-                    FluidSynthProtocol.CMD_PLAY -> {
-                        sendProgress(replyTo, "FluidSynth recibió la orden PLAY. Validando los archivos.")
+
+            when (message.what) {
+                FluidSynthProtocol.CMD_PING -> {
+                    val detail = "Canal Messenger confirmado. Cliente UID=$senderUid; firma compatible."
+                    Log.i(TAG, detail)
+                    // Reply first: notification updates must never block the IPC acknowledgement.
+                    sendEvent(replyTo, FluidSynthProtocol.EVENT_PONG, detail)
+                    runCatching { updatePlaybackNotification("Messenger connected to LumpForge") }
+                }
+                FluidSynthProtocol.CMD_PLAY -> {
+                    sendEvent(
+                        replyTo,
+                        FluidSynthProtocol.EVENT_PROGRESS,
+                        "IPC confirmado. FluidSynth recibió la orden PLAY; validando los archivos."
+                    )
+                    runCatching { updatePlaybackNotification("PLAY received; validating files") }
+                    serviceScope.launch {
                         handlePlay(message, replyTo)
                     }
-                    FluidSynthProtocol.CMD_PAUSE -> handlePause(replyTo)
-                    FluidSynthProtocol.CMD_RESUME -> handleResume(replyTo)
-                    FluidSynthProtocol.CMD_STOP -> handleStop(replyTo)
+                }
+                FluidSynthProtocol.CMD_PAUSE,
+                FluidSynthProtocol.CMD_RESUME,
+                FluidSynthProtocol.CMD_STOP -> {
+                    serviceScope.launch {
+                        when (message.what) {
+                            FluidSynthProtocol.CMD_PAUSE -> handlePause(replyTo)
+                            FluidSynthProtocol.CMD_RESUME -> handleResume(replyTo)
+                            FluidSynthProtocol.CMD_STOP -> handleStop(replyTo)
+                        }
+                    }
+                }
+                else -> {
+                    sendEvent(
+                        replyTo,
+                        FluidSynthProtocol.EVENT_ERROR,
+                        "FluidSynth recibió un comando desconocido: ${message.what}."
+                    )
                 }
             }
             true
@@ -108,7 +147,11 @@ class FluidSynthEngineService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = incomingMessenger.binder
+    override fun onBind(intent: Intent?): IBinder {
+        Log.i(TAG, "onBind action=${intent?.action}")
+        runCatching { updatePlaybackNotification("Service bound; waiting for IPC handshake") }
+        return incomingMessenger.binder
+    }
 
     private fun buildPlaybackNotification(status: String): Notification {
         return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -327,18 +370,24 @@ class FluidSynthEngineService : Service() {
     }
 
     private fun sendProgress(target: Messenger?, detail: String) {
-        updatePlaybackNotification(detail)
         sendEvent(target, FluidSynthProtocol.EVENT_PROGRESS, detail)
+        runCatching { updatePlaybackNotification(detail) }
     }
 
     private fun sendEvent(target: Messenger?, event: Int, detail: String? = null) {
-        if (target == null) return
+        if (target == null) {
+            Log.e(TAG, "No se puede responder: replyTo es null (event=$event).")
+            return
+        }
         runCatching {
             val reply = Message.obtain(null, event)
             if (detail != null) reply.data = Bundle().apply {
                 putString(FluidSynthProtocol.KEY_MESSAGE, detail)
             }
             target.send(reply)
+            Log.i(TAG, "Evento enviado event=$event: ${detail ?: "(sin detalle)"}")
+        }.onFailure { error ->
+            Log.e(TAG, "Falló el envío del evento $event al cliente", error)
         }
     }
 
