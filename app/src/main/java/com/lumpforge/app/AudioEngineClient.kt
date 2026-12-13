@@ -2,6 +2,8 @@ package com.lumpforge.app
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
@@ -144,25 +146,15 @@ class AudioEngineClient(
                 !serviceName.contains(".") -> "$packageName.$serviceName"
                 else -> serviceName
             }
-            val explicitIntent = Intent(AudioEngineProtocol.ACTION_BIND)
+            // Android exige un componente explícito al enlazar servicios.
+            val serviceIntent = Intent(AudioEngineProtocol.ACTION_BIND)
                 .setComponent(ComponentName(packageName, normalizedServiceName))
-            val actionIntent = Intent(AudioEngineProtocol.ACTION_BIND)
-                .setPackage(packageName)
 
-            // Try the service's declared action first, then the exact component.
-            // Some Android vendor builds resolve one form more reliably than the other.
             isBound = appContext.bindService(
-                actionIntent,
+                serviceIntent,
                 serviceConnection,
                 Context.BIND_AUTO_CREATE
             )
-            if (!isBound) {
-                isBound = appContext.bindService(
-                    explicitIntent,
-                    serviceConnection,
-                    Context.BIND_AUTO_CREATE
-                )
-            }
 
             if (!isBound) {
                 connection = null
@@ -170,14 +162,25 @@ class AudioEngineClient(
                     val component = ComponentName(packageName, normalizedServiceName)
                     val info = appContext.packageManager.getServiceInfo(component, 0)
                     val appInfo = appContext.packageManager.getApplicationInfo(packageName, 0)
-                    "paquete instalado; servicio habilitado=${info.enabled && appInfo.enabled}; " +
+                    val packageStopped = appInfo.flags and ApplicationInfo.FLAG_STOPPED != 0
+                    val resolved = appContext.packageManager.resolveService(
+                        serviceIntent,
+                        PackageManager.MATCH_DEFAULT_ONLY
+                    )?.serviceInfo != null
+                    "paquete instalado; detenido=$packageStopped; servicio resuelto=$resolved; " +
+                        "habilitado=${info.enabled && appInfo.enabled}; " +
                         "exportado=${info.exported}; permiso=${info.permission ?: "ninguno"}"
                 }.getOrElse { error ->
                     "Android tampoco pudo consultar el componente: ${error.javaClass.simpleName}: ${error.localizedMessage}"
                 }
+                val activationHint = if (diagnostics.contains("detenido=true")) {
+                    " Abre primero el complemento desde «Activar complemento» en Ajustes de audio."
+                } else {
+                    ""
+                }
                 onEvent(
                     AudioEngineProtocol.EVENT_ERROR,
-                    "No se pudo enlazar con FluidSynth. Complemento: $packageName; servicio: $normalizedServiceName; $diagnostics. Revisa la versión mostrada en Ajustes."
+                    "No se pudo enlazar con FluidSynth. Complemento: $packageName; servicio: $normalizedServiceName; $diagnostics.$activationHint"
                 )
                 disconnect(sendStop = false)
             }
