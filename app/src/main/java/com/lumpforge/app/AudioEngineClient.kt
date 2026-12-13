@@ -27,6 +27,7 @@ private object AudioEngineProtocol {
     const val EVENT_STOPPED = 103
     const val EVENT_COMPLETED = 104
     const val EVENT_RECONNECTING = 105
+    const val EVENT_PROGRESS = 106
     const val EVENT_ERROR = 199
     const val KEY_MIDI_FD = "audioengine.midi.fd"
     const val KEY_SF2_FD = "audioengine.sf2.fd"
@@ -47,18 +48,25 @@ class AudioEngineClient(
     private var bindingRetryCount = 0
     private var initialConnectionTimeout: Runnable? = null
     private var playRequestTimeout: Runnable? = null
+    private var lastEngineProgress = "Esperando respuesta del complemento."
     private var pendingMidiFile: File? = null
     private var pendingSoundFontUri: Uri? = null
     private var activeServiceIntent: Intent? = null
 
     private val incomingMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
-        if (message.what == AudioEngineProtocol.EVENT_STARTED ||
-            message.what == AudioEngineProtocol.EVENT_ERROR
-        ) {
-            playRequestTimeout?.let(mainHandler::removeCallbacks)
-            playRequestTimeout = null
+        val detail = message.data?.getString(AudioEngineProtocol.KEY_MESSAGE)
+        when (message.what) {
+            AudioEngineProtocol.EVENT_PROGRESS -> {
+                lastEngineProgress = detail ?: "El complemento está procesando la pista."
+                remoteMessenger?.let(::armPlayRequestTimeout)
+            }
+            AudioEngineProtocol.EVENT_STARTED,
+            AudioEngineProtocol.EVENT_ERROR -> {
+                playRequestTimeout?.let(mainHandler::removeCallbacks)
+                playRequestTimeout = null
+            }
         }
-        onEvent(message.what, message.data?.getString(AudioEngineProtocol.KEY_MESSAGE))
+        onEvent(message.what, detail)
         if (message.what == AudioEngineProtocol.EVENT_STOPPED ||
             message.what == AudioEngineProtocol.EVENT_COMPLETED ||
             message.what == AudioEngineProtocol.EVENT_ERROR
@@ -253,23 +261,12 @@ class AudioEngineClient(
                 putParcelable(AudioEngineProtocol.KEY_MIDI_FD, midiFd)
                 putParcelable(AudioEngineProtocol.KEY_SF2_FD, sf2Fd)
             }
+            lastEngineProgress = "Orden PLAY enviada; esperando que FluidSynth informe su primera etapa."
             remote.send(Message.obtain(null, AudioEngineProtocol.CMD_PLAY).apply {
                 this.data = data
                 replyTo = incomingMessenger
             })
-            playRequestTimeout?.let(mainHandler::removeCallbacks)
-            val timeout = Runnable {
-                if (!isClosed && remoteMessenger === remote && pendingMidiFile != null) {
-                    onEvent(
-                        AudioEngineProtocol.EVENT_ERROR,
-                        "FluidSynth recibió la pista pero no confirmó el inicio en 30 segundos. El motor nativo pudo bloquearse al cargar el SoundFont o el MIDI."
-                    )
-                    runCatching { activeServiceIntent?.let(appContext::stopService) }
-                    disconnect(sendStop = false)
-                }
-            }
-            playRequestTimeout = timeout
-            mainHandler.postDelayed(timeout, 30_000)
+            armPlayRequestTimeout(remote)
         } catch (error: Exception) {
             val detail = error.localizedMessage
                 ?: "No se pudieron enviar MIDI y SoundFont al complemento."
@@ -280,6 +277,22 @@ class AudioEngineClient(
             runCatching { midiFd?.close() }
             runCatching { sf2Fd?.close() }
         }
+    }
+
+    private fun armPlayRequestTimeout(remote: Messenger) {
+        playRequestTimeout?.let(mainHandler::removeCallbacks)
+        val timeout = Runnable {
+            if (!isClosed && remoteMessenger === remote && pendingMidiFile != null) {
+                val detail = "FluidSynth no confirmó el inicio dentro del plazo sin avances. Última etapa: $lastEngineProgress"
+                stopStartedService()
+                disconnect(sendStop = false)
+                onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
+            }
+        }
+        playRequestTimeout = timeout
+        // Each progress update restarts this inactivity timer. Large SoundFonts
+        // can take longer to load on low-memory devices without appearing frozen.
+        mainHandler.postDelayed(timeout, 60_000)
     }
 
     fun pause() = sendCommand(AudioEngineProtocol.CMD_PAUSE)
