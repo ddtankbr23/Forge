@@ -13,6 +13,9 @@ The companion is a separate Android APK signed with the same Release key as Lump
 
 After installing the companion APK, open **LumpForge FluidSynth Engine** once (or use **Activar complemento** in LumpForge → Ajustes de audio), then return to LumpForge and refresh the add-on list. Android can leave a newly installed package in the stopped state until the user opens it.
 
+## Playback lifecycle
+The FluidSynth companion is started as an Android `mediaPlayback` foreground service while a track is playing. Android displays an ongoing playback notification so the engine process is less likely to be reclaimed under memory pressure. LumpForge keeps its service binding across `onServiceDisconnected`; Android can reconnect the same binding after recreating the service. Startup and playback acknowledgements have bounded timeouts so the UI does not remain in a loading state forever.
+
 ## IPC protocol
 The add-on exports `com.lumpforge.audioengine.BIND` and uses Android Messenger IPC. Commands: PLAY (1), PAUSE (2), RESUME (3), STOP (4). Events: STARTED (101), PAUSED (102), STOPPED (103), COMPLETED (104), ERROR (199).
 
