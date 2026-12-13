@@ -48,6 +48,11 @@ private object FluidSynthProtocol {
     const val KEY_MESSAGE = "audioengine.message"
 }
 
+private data class PlayDescriptors(
+    val midi: ParcelFileDescriptor,
+    val soundFont: ParcelFileDescriptor
+)
+
 class FluidSynthEngineService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val operationMutex = Mutex()
@@ -66,9 +71,12 @@ class FluidSynthEngineService : Service() {
 
     private val incomingMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
+            // Message objects are recycled by Android as soon as this Handler returns.
+            // Snapshot every field needed by background work before returning.
+            val command = message.what
             val replyTo = message.replyTo
             val senderUid = message.sendingUid
-            Log.i(TAG, "Messenger recibió what=${message.what}, uid=$senderUid, replyTo=${replyTo != null}")
+            Log.i(TAG, "Messenger recibió what=$command, uid=$senderUid, replyTo=${replyTo != null}")
 
             val trusted = runCatching { isTrustedClient(senderUid) }
                 .getOrElse { error ->
@@ -83,46 +91,83 @@ class FluidSynthEngineService : Service() {
                 return@Handler true
             }
 
-            when (message.what) {
+            when (command) {
                 FluidSynthProtocol.CMD_PING -> {
                     val detail = "Canal Messenger confirmado. Cliente UID=$senderUid; firma compatible."
                     Log.i(TAG, detail)
-                    // Reply first: notification updates must never block the IPC acknowledgement.
                     sendEvent(replyTo, FluidSynthProtocol.EVENT_PONG, detail)
                     runCatching { updatePlaybackNotification("Messenger connected to LumpForge") }
                 }
                 FluidSynthProtocol.CMD_PLAY -> {
+                    // Unparcel the file descriptors while the incoming Message is still valid.
+                    // Do not read message.data from a coroutine after this Handler returns.
+                    val descriptors = try {
+                        readPlayDescriptors(message)
+                    } catch (error: Exception) {
+                        val detail = "No se pudieron extraer los archivos del mensaje PLAY: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                        Log.e(TAG, detail, error)
+                        sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, detail)
+                        return@Handler true
+                    }
+
                     sendEvent(
                         replyTo,
                         FluidSynthProtocol.EVENT_PROGRESS,
-                        "IPC confirmado. FluidSynth recibió la orden PLAY; validando los archivos."
+                        "IPC confirmado. FluidSynth recibió PLAY y los dos descriptores de archivo."
                     )
-                    runCatching { updatePlaybackNotification("PLAY received; validating files") }
+                    runCatching { updatePlaybackNotification("PLAY received; MIDI and SoundFont descriptors captured") }
+
+                    val midiDescriptor = descriptors.midi
+                    val soundFontDescriptor = descriptors.soundFont
                     serviceScope.launch {
-                        handlePlay(message, replyTo)
+                        handlePlay(midiDescriptor, soundFontDescriptor, replyTo)
                     }
                 }
-                FluidSynthProtocol.CMD_PAUSE,
-                FluidSynthProtocol.CMD_RESUME,
+                FluidSynthProtocol.CMD_PAUSE -> {
+                    serviceScope.launch { handlePause(replyTo) }
+                }
+                FluidSynthProtocol.CMD_RESUME -> {
+                    serviceScope.launch { handleResume(replyTo) }
+                }
                 FluidSynthProtocol.CMD_STOP -> {
-                    serviceScope.launch {
-                        when (message.what) {
-                            FluidSynthProtocol.CMD_PAUSE -> handlePause(replyTo)
-                            FluidSynthProtocol.CMD_RESUME -> handleResume(replyTo)
-                            FluidSynthProtocol.CMD_STOP -> handleStop(replyTo)
-                        }
-                    }
+                    serviceScope.launch { handleStop(replyTo) }
                 }
                 else -> {
                     sendEvent(
                         replyTo,
                         FluidSynthProtocol.EVENT_ERROR,
-                        "FluidSynth recibió un comando desconocido: ${message.what}."
+                        "FluidSynth recibió un comando desconocido: $command."
                     )
                 }
             }
             true
         })
+    }
+
+    private fun readPlayDescriptors(message: Message): PlayDescriptors {
+        var midiDescriptor: ParcelFileDescriptor? = null
+        var soundFontDescriptor: ParcelFileDescriptor? = null
+        try {
+            val bundle = message.data.apply {
+                classLoader = ParcelFileDescriptor::class.java.classLoader
+            }
+            @Suppress("DEPRECATION")
+            midiDescriptor = bundle.getParcelable<ParcelFileDescriptor>(FluidSynthProtocol.KEY_MIDI_FD)
+            @Suppress("DEPRECATION")
+            soundFontDescriptor = bundle.getParcelable<ParcelFileDescriptor>(FluidSynthProtocol.KEY_SF2_FD)
+
+            require(midiDescriptor != null) {
+                "LumpForge no envió el descriptor del archivo MIDI."
+            }
+            require(soundFontDescriptor != null) {
+                "LumpForge no envió el descriptor del SoundFont .sf2."
+            }
+            return PlayDescriptors(midiDescriptor, soundFontDescriptor)
+        } catch (error: Exception) {
+            runCatching { midiDescriptor?.close() }
+            runCatching { soundFontDescriptor?.close() }
+            throw error
+        }
     }
 
     override fun onCreate() {
@@ -187,22 +232,18 @@ class FluidSynthEngineService : Service() {
         ) == PackageManager.SIGNATURE_MATCH
     }
 
-    private suspend fun handlePlay(message: Message, replyTo: Messenger?) {
-        if (replyTo == null) return
-        var stage = "leyendo el mensaje recibido"
+    private suspend fun handlePlay(
+        midiDescriptor: ParcelFileDescriptor,
+        soundFontDescriptor: ParcelFileDescriptor,
+        replyTo: Messenger?
+    ) {
+        if (replyTo == null) {
+            runCatching { midiDescriptor.close() }
+            runCatching { soundFontDescriptor.close() }
+            return
+        }
+        var stage = "preparando los descriptores capturados por Messenger"
         try {
-            val bundle = message.data.apply {
-                classLoader = ParcelFileDescriptor::class.java.classLoader
-            }
-            @Suppress("DEPRECATION")
-            val midiDescriptor = bundle.getParcelable<ParcelFileDescriptor>(FluidSynthProtocol.KEY_MIDI_FD)
-            @Suppress("DEPRECATION")
-            val soundFontDescriptor = bundle.getParcelable<ParcelFileDescriptor>(FluidSynthProtocol.KEY_SF2_FD)
-            require(midiDescriptor != null) { "LumpForge no envió el archivo MIDI." }
-            require(soundFontDescriptor != null) {
-                "FluidSynth necesita un SoundFont .sf2. Selecciónalo en Ajustes de LumpForge."
-            }
-
             stage = "esperando el turno de inicialización del motor"
             sendProgress(replyTo, "Archivos recibidos. Preparando el almacenamiento privado del complemento.")
             val player = operationMutex.withLock {
@@ -269,6 +310,11 @@ class FluidSynthEngineService : Service() {
                 "Falló la etapa «$stage»: ${error.localizedMessage ?: error.javaClass.simpleName}."
             )
             stopPlaybackForeground()
+        } finally {
+            // The streams normally close these descriptors during copying. This
+            // also covers failures that happen before one or both copies begin.
+            runCatching { midiDescriptor.close() }
+            runCatching { soundFontDescriptor.close() }
         }
     }
 
