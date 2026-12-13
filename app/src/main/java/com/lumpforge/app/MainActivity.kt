@@ -527,6 +527,11 @@ private fun LumpForgeApp() {
                                         audioEngineClient?.finish()
                                         audioEngineClient = null
                                     }
+                                    105 -> {
+                                        musicPlaybackState = "reconnecting"
+                                        previewMessage = detail
+                                            ?: "FluidSynth se desconectó. Android está intentando reiniciar el complemento."
+                                    }
                                     199 -> {
                                         musicPlaybackState = "stopped"
                                         previewMessage = detail
@@ -1364,6 +1369,9 @@ private fun LumpForgeApp() {
                         canExportMusic = musicMidiBytes != null,
                         canPlayMusic = musicMidiBytes != null,
                         musicPlaybackState = musicPlaybackState,
+                        audioEngineDisplayName = selectedAudioEnginePackage?.let { selectedPackage ->
+                            installedAudioEngines.firstOrNull { it.packageName == selectedPackage }?.displayName
+                        } ?: "Android integrado",
                         onToggleMusicPlayback = toggleMusicPlayback,
                         onStopMusicPlayback = stopMusicPlayback,
                         onExportMusic = {
@@ -1650,6 +1658,7 @@ private fun WadContents(
     canExportMusic: Boolean,
     canPlayMusic: Boolean,
     musicPlaybackState: String,
+    audioEngineDisplayName: String,
     onToggleMusicPlayback: () -> Unit,
     onStopMusicPlayback: () -> Unit,
     onSelect: (WadLump) -> Unit,
@@ -1753,12 +1762,14 @@ private fun WadContents(
                             )
                         }
                         Text(
-                            "Reproductor MIDI: Android (integrado)",
+                            "Reproductor MIDI: $audioEngineDisplayName",
                             fontWeight = FontWeight.SemiBold
                         )
                         OutlinedButton(
                             onClick = onToggleMusicPlayback,
-                            enabled = canPlayMusic && musicPlaybackState != "loading",
+                            enabled = canPlayMusic &&
+                                musicPlaybackState != "loading" &&
+                                musicPlaybackState != "reconnecting",
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1766,6 +1777,7 @@ private fun WadContents(
                                     "playing" -> "Pausar música"
                                     "paused" -> "Reanudar música"
                                     "loading" -> "Preparando MIDI…"
+                                    "reconnecting" -> "Reconectando FluidSynth…"
                                     else -> "Reproducir música"
                                 }
                             )
@@ -1774,7 +1786,8 @@ private fun WadContents(
                             onClick = onStopMusicPlayback,
                             enabled = musicPlaybackState == "playing" ||
                                 musicPlaybackState == "paused" ||
-                                musicPlaybackState == "loading",
+                                musicPlaybackState == "loading" ||
+                                musicPlaybackState == "reconnecting",
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Detener música")
