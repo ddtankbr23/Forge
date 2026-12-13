@@ -1,8 +1,12 @@
 package com.lumpforge.addon.fluidsynth
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -49,6 +53,11 @@ class FluidSynthEngineService : Service() {
     @Volatile private var playbackPaused = false
     private var completionMonitor: Job? = null
 
+    companion object {
+        private const val NOTIFICATION_CHANNEL_ID = "lumpforge_fluidsynth_playback"
+        private const val NOTIFICATION_ID = 4701
+    }
+
     private val incomingMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
             val replyTo = message.replyTo
@@ -72,7 +81,53 @@ class FluidSynthEngineService : Service() {
         })
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "FluidSynth playback",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Keeps LumpForge MIDI playback active."
+            setShowBadge(false)
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(
+            NOTIFICATION_ID,
+            buildPlaybackNotification("Preparing MIDI playback…"),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
+        return START_STICKY
+    }
+
     override fun onBind(intent: Intent?): IBinder = incomingMessenger.binder
+
+    private fun buildPlaybackNotification(status: String): Notification {
+        return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("LumpForge · FluidSynth")
+            .setContentText(status)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+    }
+
+    private fun updatePlaybackNotification(status: String) {
+        getSystemService(NotificationManager::class.java).notify(
+            NOTIFICATION_ID,
+            buildPlaybackNotification(status)
+        )
+    }
+
+    private fun stopPlaybackForeground() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
 
     private fun isTrustedClient(sendingUid: Int): Boolean {
         if (sendingUid < 0) return false
@@ -120,9 +175,11 @@ class FluidSynthEngineService : Service() {
                 createdPlayer.play()
                 createdPlayer
             }
+            updatePlaybackNotification("Playing MIDI music")
             startCompletionMonitor(player, replyTo)
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            if (error is VirtualMachineError || error is ThreadDeath) throw error
             runCatching {
                 operationMutex.withLock {
                     completionMonitor?.cancel()
@@ -130,8 +187,12 @@ class FluidSynthEngineService : Service() {
                     releaseCurrentLocked()
                 }
             }
-            sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "FluidSynth no pudo iniciar la reproducción.")
+            sendEvent(
+                replyTo,
+                FluidSynthProtocol.EVENT_ERROR,
+                error.localizedMessage ?: "FluidSynth no pudo iniciar la reproducción: ${error.javaClass.simpleName}."
+            )
+            stopPlaybackForeground()
         }
     }
 
@@ -143,6 +204,7 @@ class FluidSynthEngineService : Service() {
                 player.pause()
                 playbackPaused = true
             }
+            updatePlaybackNotification("MIDI music paused")
             sendEvent(replyTo, FluidSynthProtocol.EVENT_PAUSED)
         } catch (error: Exception) {
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, error.localizedMessage)
@@ -157,6 +219,7 @@ class FluidSynthEngineService : Service() {
                 player.play()
                 playbackPaused = false
             }
+            updatePlaybackNotification("Playing MIDI music")
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Exception) {
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, error.localizedMessage)
@@ -170,6 +233,7 @@ class FluidSynthEngineService : Service() {
             releaseCurrentLocked()
         }
         sendEvent(replyTo, FluidSynthProtocol.EVENT_STOPPED)
+        stopPlaybackForeground()
     }
 
     private fun startCompletionMonitor(player: MidiFilePlayer, replyTo: Messenger) {
@@ -197,6 +261,7 @@ class FluidSynthEngineService : Service() {
                     }
                     if (completed) {
                         sendEvent(replyTo, FluidSynthProtocol.EVENT_COMPLETED)
+                        stopPlaybackForeground()
                         break
                     }
                 }
@@ -251,6 +316,7 @@ class FluidSynthEngineService : Service() {
             activeMidiFile?.delete()
             activeSoundFontFile?.delete()
         }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         serviceScope.cancel()
         super.onDestroy()
     }
