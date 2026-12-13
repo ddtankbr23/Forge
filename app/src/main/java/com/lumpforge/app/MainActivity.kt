@@ -434,8 +434,14 @@ private fun LumpForgeApp() {
         }
 
         when {
-            remoteEngine != null && stateAtClick == "playing" -> musicPlaybackState = "pausing"
-            remoteEngine != null && stateAtClick == "paused" -> musicPlaybackState = "resuming"
+            remoteEngine != null && stateAtClick == "playing" -> {
+                musicPlaybackState = "pausing"
+                previewMessage = "Solicitando pausa a FluidSynth…"
+            }
+            remoteEngine != null && stateAtClick == "paused" -> {
+                musicPlaybackState = "resuming"
+                previewMessage = "Solicitando reanudación a FluidSynth…"
+            }
             currentPlayer != null && stateAtClick == "playing" -> musicPlaybackState = "pausing"
             currentPlayer != null && stateAtClick == "paused" -> musicPlaybackState = "resuming"
             remoteEngine == null && currentPlayer == null -> {
@@ -448,12 +454,10 @@ private fun LumpForgeApp() {
             when {
                 remoteEngine != null && stateAtClick == "playing" -> {
                     remoteEngine.pause()
-                    previewMessage = "Solicitando pausa a FluidSynth…"
                 }
 
                 remoteEngine != null && stateAtClick == "paused" -> {
                     remoteEngine.resume()
-                    previewMessage = "Solicitando reanudación a FluidSynth…"
                 }
 
                 currentPlayer != null && stateAtClick == "playing" -> {
@@ -490,6 +494,7 @@ private fun LumpForgeApp() {
                     val wadUri = openedWad?.document?.uri?.toString()
 
                     if (midiBytes == null) {
+                        musicPlaybackState = "stopped"
                         previewMessage = "La pista musical todavía no está preparada."
                         return@launch
                     }
@@ -506,6 +511,7 @@ private fun LumpForgeApp() {
                     if (selectedEngine != null) {
                         val sf2UriText = soundFontUriString
                         if (selectedEngine.requiresSoundFont && sf2UriText.isNullOrBlank()) {
+                            musicPlaybackState = "stopped"
                             previewMessage = "FluidSynth necesita un SoundFont .sf2. Selecciónalo en Ajustes de audio."
                             return@launch
                         }
