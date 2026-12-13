@@ -5,6 +5,16 @@
         android:hasCode="true"
         android:label="LumpForge FluidSynth Engine"
         android:supportsRtl="true">
+        <activity
+            android:name=".AddonActivationActivity"
+            android:exported="true"
+            android:label="LumpForge FluidSynth Engine"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <service
             android:name=".FluidSynthEngineService"
             android:enabled="true"
