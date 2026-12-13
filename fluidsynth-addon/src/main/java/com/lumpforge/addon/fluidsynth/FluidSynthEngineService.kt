@@ -1,12 +1,8 @@
 package com.lumpforge.addon.fluidsynth
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -61,11 +57,8 @@ class FluidSynthEngineService : Service() {
     @Volatile private var activeSoundFontFile: File? = null
     @Volatile private var playbackPaused = false
     private var completionMonitor: Job? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
-        private const val NOTIFICATION_CHANNEL_ID = "lumpforge_fluidsynth_playback"
-        private const val NOTIFICATION_ID = 4701
         private const val TAG = "LumpForgeFluidSynth"
     }
 
@@ -76,35 +69,32 @@ class FluidSynthEngineService : Service() {
             val command = message.what
             val replyTo = message.replyTo
             val senderUid = message.sendingUid
-            Log.i(TAG, "Messenger recibió what=$command, uid=$senderUid, replyTo=${replyTo != null}")
+            Log.i(TAG, "Messenger received what=$command, uid=$senderUid, replyTo=${replyTo != null}")
 
             val trusted = runCatching { isTrustedClient(senderUid) }
                 .getOrElse { error ->
-                    Log.e(TAG, "No se pudo validar la firma del cliente", error)
+                    Log.e(TAG, "Could not validate client signature", error)
                     false
                 }
             if (!trusted) {
-                val detail = "Acceso denegado: UID=$senderUid; la firma del cliente no coincide con FluidSynth."
+                val detail = "Access denied: UID=$senderUid; client signing certificate does not match FluidSynth."
                 Log.e(TAG, detail)
                 sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, detail)
-                runCatching { updatePlaybackNotification("IPC rejected: signature check failed") }
                 return@Handler true
             }
 
             when (command) {
                 FluidSynthProtocol.CMD_PING -> {
-                    val detail = "Canal Messenger confirmado. Cliente UID=$senderUid; firma compatible."
+                    val detail = "Messenger channel confirmed. Client UID=$senderUid; signature matched."
                     Log.i(TAG, detail)
                     sendEvent(replyTo, FluidSynthProtocol.EVENT_PONG, detail)
-                    runCatching { updatePlaybackNotification("Messenger connected to LumpForge") }
                 }
                 FluidSynthProtocol.CMD_PLAY -> {
-                    // Unparcel the file descriptors while the incoming Message is still valid.
-                    // Do not read message.data from a coroutine after this Handler returns.
+                    // Unparcel file descriptors while the incoming Message is still valid.
                     val descriptors = try {
                         readPlayDescriptors(message)
                     } catch (error: Exception) {
-                        val detail = "No se pudieron extraer los archivos del mensaje PLAY: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                        val detail = "Could not extract files from PLAY message: ${error.localizedMessage ?: error.javaClass.simpleName}."
                         Log.e(TAG, detail, error)
                         sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, detail)
                         return@Handler true
@@ -113,9 +103,8 @@ class FluidSynthEngineService : Service() {
                     sendEvent(
                         replyTo,
                         FluidSynthProtocol.EVENT_PROGRESS,
-                        "IPC confirmado. FluidSynth recibió PLAY y los dos descriptores de archivo."
+                        "IPC confirmed. FluidSynth received PLAY and both file descriptors."
                     )
-                    runCatching { updatePlaybackNotification("PLAY received; MIDI and SoundFont descriptors captured") }
 
                     val midiDescriptor = descriptors.midi
                     val soundFontDescriptor = descriptors.soundFont
@@ -136,12 +125,17 @@ class FluidSynthEngineService : Service() {
                     sendEvent(
                         replyTo,
                         FluidSynthProtocol.EVENT_ERROR,
-                        "FluidSynth recibió un comando desconocido: $command."
+                        "FluidSynth received an unknown command: $command."
                     )
                 }
             }
             true
         })
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        Log.i(TAG, "Bound by LumpForge; creating the headless audio engine.")
+        return incomingMessenger.binder
     }
 
     private fun readPlayDescriptors(message: Message): PlayDescriptors {
@@ -157,70 +151,16 @@ class FluidSynthEngineService : Service() {
             soundFontDescriptor = bundle.getParcelable<ParcelFileDescriptor>(FluidSynthProtocol.KEY_SF2_FD)
 
             require(midiDescriptor != null) {
-                "LumpForge no envió el descriptor del archivo MIDI."
+                "LumpForge did not send the MIDI file descriptor."
             }
             require(soundFontDescriptor != null) {
-                "LumpForge no envió el descriptor del SoundFont .sf2."
+                "LumpForge did not send the SoundFont .sf2 descriptor."
             }
             return PlayDescriptors(requireNotNull(midiDescriptor), requireNotNull(soundFontDescriptor))
         } catch (error: Exception) {
             runCatching { midiDescriptor?.close() }
             runCatching { soundFontDescriptor?.close() }
             throw error
-        }
-    }
-
-    override fun onCreate() {
-        super.onCreate()
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            "FluidSynth playback",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Keeps LumpForge MIDI playback active."
-            setShowBadge(false)
-        }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(
-            NOTIFICATION_ID,
-            buildPlaybackNotification("Preparing MIDI playback…"),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
-        return START_STICKY
-    }
-
-    override fun onBind(intent: Intent?): IBinder {
-        Log.i(TAG, "onBind action=${intent?.action}")
-        runCatching { updatePlaybackNotification("Service bound; waiting for IPC handshake") }
-        return incomingMessenger.binder
-    }
-
-    private fun buildPlaybackNotification(status: String): Notification {
-        return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("LumpForge · FluidSynth")
-            .setContentText(status)
-            .setCategory(Notification.CATEGORY_TRANSPORT)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build()
-    }
-
-    private fun updatePlaybackNotification(status: String) {
-        getSystemService(NotificationManager::class.java).notify(
-            NOTIFICATION_ID,
-            buildPlaybackNotification(status)
-        )
-    }
-
-    private fun stopPlaybackForeground() {
-        mainHandler.post {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         }
     }
 
@@ -242,10 +182,10 @@ class FluidSynthEngineService : Service() {
             runCatching { soundFontDescriptor.close() }
             return
         }
-        var stage = "preparando los descriptores capturados por Messenger"
+        var stage = "preparing the captured Messenger file descriptors"
         try {
-            stage = "esperando el turno de inicialización del motor"
-            sendProgress(replyTo, "Archivos recibidos. Preparando el almacenamiento privado del complemento.")
+            stage = "waiting for the audio engine initialization slot"
+            sendProgress(replyTo, "Files received. Preparing the companion's private storage.")
             val player = operationMutex.withLock {
                 completionMonitor?.cancel()
                 completionMonitor = null
@@ -255,24 +195,24 @@ class FluidSynthEngineService : Service() {
                 activeMidiFile = midiFile
                 activeSoundFontFile = soundFontFile
 
-                stage = "copiando el archivo MIDI"
-                sendProgress(replyTo, "Copiando la pista MIDI al almacenamiento privado.")
+                stage = "copying the MIDI file"
+                sendProgress(replyTo, "Copying MIDI track to private storage.")
                 copyDescriptor(midiDescriptor, midiFile)
-                require(midiFile.length() >= 14L) { "El archivo MIDI recibido está incompleto." }
+                require(midiFile.length() >= 14L) { "The received MIDI file is incomplete." }
 
-                stage = "copiando el SoundFont"
-                sendProgress(replyTo, "Copiando SoundFont .sf2 al almacenamiento privado.")
+                stage = "copying the SoundFont"
+                sendProgress(replyTo, "Copying SoundFont .sf2 to private storage.")
                 copyDescriptor(soundFontDescriptor, soundFontFile)
-                require(soundFontFile.length() >= 12L) { "El SoundFont recibido está incompleto." }
+                require(soundFontFile.length() >= 12L) { "The received SoundFont file is incomplete." }
 
                 val midiKb = midiFile.length() / 1024.0
                 val sf2Mb = soundFontFile.length() / (1024.0 * 1024.0)
-                stage = "inicializando FluidSynth, abriendo el controlador de audio y cargando el SoundFont/MIDI"
+                stage = "initializing FluidSynth, opening audio output, and loading MIDI/SoundFont"
                 sendProgress(
                     replyTo,
                     String.format(
                         java.util.Locale.ROOT,
-                        "Archivos copiados (MIDI %.1f KB; SoundFont %.1f MB). Inicializando sintetizador, salida de audio y secuencia MIDI.",
+                        "Files copied (MIDI %.1f KB; SoundFont %.1f MB). Initializing synthesizer, audio output, and MIDI sequence.",
                         midiKb,
                         sf2Mb
                     )
@@ -286,13 +226,11 @@ class FluidSynthEngineService : Service() {
                 activePlayer = createdPlayer
                 playbackPaused = false
 
-                stage = "iniciando la reproducción MIDI en el motor nativo"
-                sendProgress(replyTo, "El motor terminó su inicialización. Enviando la orden de reproducción MIDI.")
+                stage = "starting native MIDI playback"
+                sendProgress(replyTo, "Engine initialized. Sending MIDI playback command.")
                 createdPlayer.play()
                 createdPlayer
             }
-            stage = "confirmando el estado de reproducción"
-            updatePlaybackNotification("Playing MIDI music")
             startCompletionMonitor(player, replyTo)
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Throwable) {
@@ -307,12 +245,9 @@ class FluidSynthEngineService : Service() {
             sendEvent(
                 replyTo,
                 FluidSynthProtocol.EVENT_ERROR,
-                "Falló la etapa «$stage»: ${error.localizedMessage ?: error.javaClass.simpleName}."
+                "Failed at stage «$stage»: ${error.localizedMessage ?: error.javaClass.simpleName}."
             )
-            stopPlaybackForeground()
         } finally {
-            // The streams normally close these descriptors during copying. This
-            // also covers failures that happen before one or both copies begin.
             runCatching { midiDescriptor.close() }
             runCatching { soundFontDescriptor.close() }
         }
@@ -322,11 +257,10 @@ class FluidSynthEngineService : Service() {
         try {
             operationMutex.withLock {
                 val player = activePlayer
-                    ?: throw IllegalStateException("No hay ninguna pista FluidSynth cargada.")
+                    ?: throw IllegalStateException("No FluidSynth track is loaded.")
                 player.pause()
                 playbackPaused = true
             }
-            updatePlaybackNotification("MIDI music paused")
             sendEvent(replyTo, FluidSynthProtocol.EVENT_PAUSED)
         } catch (error: Exception) {
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, error.localizedMessage)
@@ -337,11 +271,10 @@ class FluidSynthEngineService : Service() {
         try {
             operationMutex.withLock {
                 val player = activePlayer
-                    ?: throw IllegalStateException("No hay ninguna pista FluidSynth cargada.")
+                    ?: throw IllegalStateException("No FluidSynth track is loaded.")
                 player.play()
                 playbackPaused = false
             }
-            updatePlaybackNotification("Playing MIDI music")
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
         } catch (error: Exception) {
             sendEvent(replyTo, FluidSynthProtocol.EVENT_ERROR, error.localizedMessage)
@@ -355,7 +288,6 @@ class FluidSynthEngineService : Service() {
             releaseCurrentLocked()
         }
         sendEvent(replyTo, FluidSynthProtocol.EVENT_STOPPED)
-        stopPlaybackForeground()
     }
 
     private fun startCompletionMonitor(player: MidiFilePlayer, replyTo: Messenger) {
@@ -383,7 +315,6 @@ class FluidSynthEngineService : Service() {
                     }
                     if (completed) {
                         sendEvent(replyTo, FluidSynthProtocol.EVENT_COMPLETED)
-                        stopPlaybackForeground()
                         break
                     }
                 }
@@ -417,12 +348,11 @@ class FluidSynthEngineService : Service() {
 
     private fun sendProgress(target: Messenger?, detail: String) {
         sendEvent(target, FluidSynthProtocol.EVENT_PROGRESS, detail)
-        runCatching { updatePlaybackNotification(detail) }
     }
 
     private fun sendEvent(target: Messenger?, event: Int, detail: String? = null) {
         if (target == null) {
-            Log.e(TAG, "No se puede responder: replyTo es null (event=$event).")
+            Log.e(TAG, "Cannot reply because replyTo is null (event=$event).")
             return
         }
         runCatching {
@@ -431,15 +361,17 @@ class FluidSynthEngineService : Service() {
                 putString(FluidSynthProtocol.KEY_MESSAGE, detail)
             }
             target.send(reply)
-            Log.i(TAG, "Evento enviado event=$event: ${detail ?: "(sin detalle)"}")
+            Log.i(TAG, "Sent event=$event: ${detail ?: "(no detail)"}")
         }.onFailure { error ->
-            Log.e(TAG, "Falló el envío del evento $event al cliente", error)
+            Log.e(TAG, "Failed to send event $event to LumpForge", error)
         }
     }
 
     override fun onDestroy() {
+        Log.i(TAG, "Last client unbound; stopping FluidSynth and releasing native resources.")
         completionMonitor?.cancel()
         completionMonitor = null
+        serviceScope.cancel()
         runCatching {
             activePlayer?.let { player ->
                 runCatching { player.stop() }
@@ -447,10 +379,11 @@ class FluidSynthEngineService : Service() {
             }
             activePlayer = null
             activeMidiFile?.delete()
+            activeMidiFile = null
             activeSoundFontFile?.delete()
+            activeSoundFontFile = null
+            playbackPaused = false
         }
-        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-        serviceScope.cancel()
         super.onDestroy()
     }
 }
