@@ -11,6 +11,8 @@
 
 The companion is a separate Android APK signed with the same Release key as LumpForge. FluidSynth and its native dependencies are not bundled in the main app.
 
+After installing the companion APK, open **LumpForge FluidSynth Engine** once (or use **Activar complemento** in LumpForge → Ajustes de audio), then return to LumpForge and refresh the add-on list. Android can leave a newly installed package in the stopped state until the user opens it.
+
 ## IPC protocol
 The add-on exports `com.lumpforge.audioengine.BIND` and uses Android Messenger IPC. Commands: PLAY (1), PAUSE (2), RESUME (3), STOP (4). Events: STARTED (101), PAUSED (102), STOPPED (103), COMPLETED (104), ERROR (199).
 
