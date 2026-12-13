@@ -537,6 +537,11 @@ private fun LumpForgeApp() {
                                         previewMessage = detail
                                             ?: "FluidSynth está preparando el motor de audio."
                                     }
+                                    107 -> {
+                                        musicPlaybackState = "loading"
+                                        previewMessage = detail
+                                            ?: "Canal Messenger confirmado. Enviando la pista."
+                                    }
                                     199 -> {
                                         musicPlaybackState = "stopped"
                                         previewMessage = detail
