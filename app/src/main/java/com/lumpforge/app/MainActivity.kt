@@ -266,7 +266,8 @@ private fun LumpForgeApp() {
         musicPlaybackMonitor = null
         val remoteEngine = audioEngineClient
         audioEngineClient = null
-        remoteEngine?.stop()
+        // Release the bound-only companion when Stop is pressed.
+        remoteEngine?.close()
         val player = midiPlayer
         midiPlayer = null
         val midiFile = activeMidiFile
