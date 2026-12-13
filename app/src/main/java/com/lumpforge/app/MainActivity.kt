@@ -2,7 +2,6 @@ package com.lumpforge.app
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -119,7 +118,6 @@ private data class InstalledAudioEngine(
     val serviceEnabled: Boolean,
     val serviceExported: Boolean,
     val servicePermission: String?,
-    val applicationStopped: Boolean,
     val apiVersion: Int,
     val requiresSoundFont: Boolean
 )
@@ -175,7 +173,6 @@ private fun findInstalledAudioEngines(context: Context): List<InstalledAudioEngi
                 ?: packageManager.getApplicationLabel(service.applicationInfo).toString()
 
             val addonPackageInfo = packageManager.getPackageInfo(service.packageName, 0)
-            val addonApplicationInfo = packageManager.getApplicationInfo(service.packageName, 0)
             InstalledAudioEngine(
                 packageName = service.packageName,
                 serviceName = service.name,
@@ -186,7 +183,6 @@ private fun findInstalledAudioEngines(context: Context): List<InstalledAudioEngi
                 serviceEnabled = service.enabled && service.applicationInfo.enabled,
                 serviceExported = service.exported,
                 servicePermission = service.permission,
-                applicationStopped = addonApplicationInfo.flags and ApplicationInfo.FLAG_STOPPED != 0,
                 apiVersion = apiVersion,
                 requiresSoundFont = metadata.getBoolean(
                     AUDIO_ENGINE_REQUIRES_SF2_KEY,
@@ -1592,11 +1588,6 @@ private fun LumpForgeApp() {
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Text(
-                                    "Paquete: ${if (engine.applicationStopped) "sin activar" else "activo"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                                 TextButton(
                                     onClick = {
                                         coroutineScope.launch { stopCurrentMusic() }
@@ -1612,23 +1603,6 @@ private fun LumpForgeApp() {
                                         else "Usar ${engine.displayName}"
                                     )
                                 }
-                                TextButton(
-                                    onClick = {
-                                        val launchIntent = context.packageManager
-                                            .getLaunchIntentForPackage(engine.packageName)
-                                        if (launchIntent == null) {
-                                            previewMessage = "El complemento no incluye una pantalla de activación. Actualiza su APK."
-                                        } else {
-                                            runCatching { context.startActivity(launchIntent) }
-                                                .onFailure { error ->
-                                                    previewMessage = error.localizedMessage
-                                                        ?: "No se pudo abrir el complemento FluidSynth."
-                                                }
-                                        }
-                                    }
-                                ) {
-                                    Text(if (engine.applicationStopped) "Activar complemento" else "Abrir complemento")
-                                }
                             }
                         }
                     }
@@ -1641,7 +1615,7 @@ private fun LumpForgeApp() {
                         Text("Actualizar lista de complementos")
                     }
                     Text(
-                        "Instala el APK, toca «Activar complemento» una vez y vuelve a actualizar esta lista.",
+                        "Instala el APK y actualiza esta lista. LumpForge iniciará automáticamente el servicio del complemento al reproducir un MIDI.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
