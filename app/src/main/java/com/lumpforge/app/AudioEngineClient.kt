@@ -2,7 +2,6 @@ package com.lumpforge.app
 
 import android.content.ComponentName
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.content.ServiceConnection
@@ -54,7 +53,6 @@ class AudioEngineClient(
     private var lastEngineProgress = "Esperando respuesta del complemento."
     private var pendingMidiFile: File? = null
     private var pendingSoundFontUri: Uri? = null
-    private var activeServiceIntent: Intent? = null
 
     private val incomingMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         val detail = message.data?.getString(AudioEngineProtocol.KEY_MESSAGE)
@@ -108,6 +106,8 @@ class AudioEngineClient(
                 if (isClosed || connection !== this) return
                 initialConnectionTimeout?.let(mainHandler::removeCallbacks)
                 initialConnectionTimeout = null
+                handshakeTimeout?.let(mainHandler::removeCallbacks)
+                handshakeTimeout = null
                 playRequestTimeout?.let(mainHandler::removeCallbacks)
                 playRequestTimeout = null
                 remoteMessenger = Messenger(binder)
@@ -119,9 +119,6 @@ class AudioEngineClient(
                 remoteMessenger = null
                 playRequestTimeout?.let(mainHandler::removeCallbacks)
                 playRequestTimeout = null
-
-                // No se hace unbind: Android conserva este ServiceConnection y avisa
-                // de nuevo con onServiceConnected cuando el proceso del servicio vuelva.
                 onEvent(
                     AudioEngineProtocol.EVENT_RECONNECTING,
                     "FluidSynth perdió temporalmente la conexión. Android está intentando reiniciar el complemento; el vínculo se mantiene."
@@ -133,10 +130,11 @@ class AudioEngineClient(
                 remoteMessenger = null
                 initialConnectionTimeout?.let(mainHandler::removeCallbacks)
                 initialConnectionTimeout = null
+                handshakeTimeout?.let(mainHandler::removeCallbacks)
+                handshakeTimeout = null
                 playRequestTimeout?.let(mainHandler::removeCallbacks)
                 playRequestTimeout = null
 
-                // Android exige liberar un vínculo invalidado antes de volver a enlazarlo.
                 connection = null
                 if (isBound) runCatching { appContext.unbindService(this) }
                 isBound = false
@@ -154,7 +152,6 @@ class AudioEngineClient(
                         AudioEngineProtocol.EVENT_ERROR,
                         "Android invalidó varias veces el vínculo con FluidSynth. Comprueba que el complemento siga instalado y vuelve a intentarlo."
                     )
-                    stopStartedService()
                     disconnect(sendStop = false)
                 }
             }
@@ -165,7 +162,6 @@ class AudioEngineClient(
                     AudioEngineProtocol.EVENT_ERROR,
                     "El complemento FluidSynth no publicó un servicio de audio disponible."
                 )
-                stopStartedService()
                 disconnect(sendStop = false)
             }
         }
@@ -177,18 +173,11 @@ class AudioEngineClient(
                 !serviceName.contains(".") -> "$packageName.$serviceName"
                 else -> serviceName
             }
-            // Android exige un componente explícito al enlazar servicios.
             val serviceIntent = Intent(AudioEngineProtocol.ACTION_BIND)
                 .setComponent(ComponentName(packageName, normalizedServiceName))
-            activeServiceIntent = serviceIntent
 
-            // Start it as a media-playback foreground service before binding.
-            // If Android disallows foreground promotion in this context, still try
-            // the normal bind so the user gets a concrete connection result.
-            val foregroundStartError = runCatching {
-                appContext.startForegroundService(serviceIntent)
-            }.exceptionOrNull()
-
+            // BIND_AUTO_CREATE starts the hidden companion service on demand.
+            // Its lifetime follows LumpForge's service connection.
             isBound = appContext.bindService(
                 serviceIntent,
                 serviceConnection,
@@ -200,9 +189,8 @@ class AudioEngineClient(
                     if (!isClosed && connection === serviceConnection && remoteMessenger == null) {
                         onEvent(
                             AudioEngineProtocol.EVENT_ERROR,
-                            "Android aceptó la solicitud, pero FluidSynth no entregó el vínculo en 15 segundos. El servicio pudo fallar al iniciarse. Revisa el APK del complemento."
+                            "Android aceptó la conexión, pero FluidSynth no entregó el vínculo en 15 segundos. Comprueba el servicio del complemento."
                         )
-                        runCatching { appContext.stopService(serviceIntent) }
                         disconnect(sendStop = false)
                     }
                 }
@@ -215,31 +203,19 @@ class AudioEngineClient(
                 val diagnostics = runCatching {
                     val component = ComponentName(packageName, normalizedServiceName)
                     val info = appContext.packageManager.getServiceInfo(component, 0)
-                    val appInfo = appContext.packageManager.getApplicationInfo(packageName, 0)
-                    val packageStopped = appInfo.flags and ApplicationInfo.FLAG_STOPPED != 0
                     val resolved = appContext.packageManager.resolveService(
                         serviceIntent,
                         PackageManager.MATCH_DEFAULT_ONLY
                     )?.serviceInfo != null
-                    "paquete instalado; detenido=$packageStopped; servicio resuelto=$resolved; " +
-                        "habilitado=${info.enabled && appInfo.enabled}; " +
+                    "servicio resuelto=$resolved; habilitado=${info.enabled}; " +
                         "exportado=${info.exported}; permiso=${info.permission ?: "ninguno"}"
                 }.getOrElse { error ->
                     "Android tampoco pudo consultar el componente: ${error.javaClass.simpleName}: ${error.localizedMessage}"
                 }
-                val foregroundHint = foregroundStartError?.let {
-                    " Inicio en primer plano: ${it.javaClass.simpleName}: ${it.localizedMessage}."
-                }.orEmpty()
-                val activationHint = if (diagnostics.contains("detenido=true")) {
-                    " Abre primero el complemento desde «Activar complemento» en Ajustes de audio."
-                } else {
-                    ""
-                }
                 onEvent(
                     AudioEngineProtocol.EVENT_ERROR,
-                    "No se pudo enlazar con FluidSynth. Complemento: $packageName; servicio: $normalizedServiceName; $diagnostics.$activationHint$foregroundHint"
+                    "No se pudo iniciar automáticamente el servicio FluidSynth. Complemento: $packageName; servicio: $normalizedServiceName; $diagnostics. Comprueba que el complemento esté instalado y habilitado."
                 )
-                runCatching { appContext.stopService(serviceIntent) }
                 disconnect(sendStop = false)
             }
             isBound
@@ -252,7 +228,6 @@ class AudioEngineClient(
                 else -> "Error al enlazar con FluidSynth: ${error.javaClass.simpleName}: ${error.localizedMessage ?: "sin detalle"}"
             }
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
-            stopStartedService()
             disconnect(sendStop = false)
             false
         }
@@ -268,7 +243,7 @@ class AudioEngineClient(
             val timeout = Runnable {
                 if (!isClosed && remoteMessenger === remote && pendingMidiFile != null) {
                     val detail = "El servicio se enlazó, pero no respondió al PING de Messenger en 10 segundos. No se ha enviado todavía el archivo MIDI."
-                    stopStartedService()
+
                     disconnect(sendStop = false)
                     onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
                 }
@@ -277,7 +252,7 @@ class AudioEngineClient(
             mainHandler.postDelayed(timeout, 10_000)
         } catch (error: Exception) {
             val detail = "No se pudo comprobar el canal Messenger de FluidSynth: ${error.localizedMessage ?: error.javaClass.simpleName}."
-            stopStartedService()
+
             disconnect(sendStop = false)
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
         }
@@ -306,7 +281,6 @@ class AudioEngineClient(
         } catch (error: Exception) {
             val detail = error.localizedMessage
                 ?: "No se pudieron enviar MIDI y SoundFont al complemento."
-            runCatching { activeServiceIntent?.let(appContext::stopService) }
             disconnect(sendStop = false)
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
         } finally {
@@ -320,7 +294,7 @@ class AudioEngineClient(
         val timeout = Runnable {
             if (!isClosed && remoteMessenger === remote && pendingMidiFile != null) {
                 val detail = "FluidSynth no confirmó el inicio dentro del plazo sin avances. Última etapa: $lastEngineProgress"
-                stopStartedService()
+
                 disconnect(sendStop = false)
                 onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
             }
@@ -357,15 +331,9 @@ class AudioEngineClient(
         } catch (error: Exception) {
             val detail = error.localizedMessage
                 ?: "No se pudo enviar el comando al motor de audio."
-            stopStartedService()
+
             disconnect(sendStop = false)
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
-        }
-    }
-
-    private fun stopStartedService() {
-        activeServiceIntent?.let { intent ->
-            runCatching { appContext.stopService(intent) }
         }
     }
 
@@ -383,15 +351,14 @@ class AudioEngineClient(
                 val sent = runCatching {
                     remote.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP))
                 }.isSuccess
-                if (!sent) stopStartedService()
+
             } else {
-                stopStartedService()
+
             }
         }
         remoteMessenger = null
         pendingMidiFile = null
         pendingSoundFontUri = null
-        activeServiceIntent = null
         val currentConnection = connection
         connection = null
         if (isBound && currentConnection != null) {
