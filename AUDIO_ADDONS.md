@@ -17,12 +17,12 @@ After installing the companion APK, open **LumpForge FluidSynth Engine** once (o
 The FluidSynth companion is started as an Android `mediaPlayback` foreground service while a track is playing. Android displays an ongoing playback notification so the engine process is less likely to be reclaimed under memory pressure. LumpForge keeps its service binding across `onServiceDisconnected`; Android can reconnect the same binding after recreating the service. Startup and playback acknowledgements have bounded timeouts so the UI does not remain in a loading state forever.
 
 ## IPC protocol
-The add-on exports `com.lumpforge.audioengine.BIND` and uses Android Messenger IPC. Commands: PLAY (1), PAUSE (2), RESUME (3), STOP (4). Events: STARTED (101), PAUSED (102), STOPPED (103), COMPLETED (104), ERROR (199).
+The add-on exports `com.lumpforge.audioengine.BIND` and uses Android Messenger IPC. Commands: PLAY (1), PAUSE (2), RESUME (3), STOP (4). Service events: STARTED (101), PAUSED (102), STOPPED (103), COMPLETED (104), ERROR (199). LumpForge also reports a local RECONNECTING (105) state while Android restores a disconnected service binding.
 
 MIDI and SoundFont data are passed with read-only ParcelFileDescriptors. The add-on copies them into its own private cache; no executable library is loaded from shared storage.
 
 ## Trust and permission
-LumpForge declares `com.lumpforge.permission.BIND_AUDIO_ENGINE` with signature protection. The add-on requests that permission and must be signed with the same certificate. LumpForge also checks the signing-certificate digest when discovering engines.
+LumpForge checks the add-on signing-certificate digest during discovery. The companion service also compares the calling UID's signing certificate with its own before accepting Messenger commands. Both APKs must therefore be signed with the same Release key.
 
 ## Licensing
 The Kotlin wrapper is Apache-2.0. FluidSynth is LGPL-2.1. FluidSynth remains dynamically linked in the companion; preserve the applicable license and third-party notices when redistributing the add-on.
