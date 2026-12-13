@@ -38,6 +38,7 @@ private object FluidSynthProtocol {
     const val EVENT_PAUSED = 102
     const val EVENT_STOPPED = 103
     const val EVENT_COMPLETED = 104
+    const val EVENT_PROGRESS = 106
     const val EVENT_ERROR = 199
     const val KEY_MIDI_FD = "audioengine.midi.fd"
     const val KEY_SF2_FD = "audioengine.sf2.fd"
@@ -72,7 +73,10 @@ class FluidSynthEngineService : Service() {
             }
             serviceScope.launch {
                 when (message.what) {
-                    FluidSynthProtocol.CMD_PLAY -> handlePlay(message, replyTo)
+                    FluidSynthProtocol.CMD_PLAY -> {
+                        sendProgress(replyTo, "FluidSynth recibió la orden PLAY. Validando los archivos.")
+                        handlePlay(message, replyTo)
+                    }
                     FluidSynthProtocol.CMD_PAUSE -> handlePause(replyTo)
                     FluidSynthProtocol.CMD_RESUME -> handleResume(replyTo)
                     FluidSynthProtocol.CMD_STOP -> handleStop(replyTo)
@@ -142,6 +146,7 @@ class FluidSynthEngineService : Service() {
 
     private suspend fun handlePlay(message: Message, replyTo: Messenger?) {
         if (replyTo == null) return
+        var stage = "leyendo el mensaje recibido"
         try {
             val bundle = message.data.apply {
                 classLoader = ParcelFileDescriptor::class.java.classLoader
@@ -155,6 +160,8 @@ class FluidSynthEngineService : Service() {
                 "FluidSynth necesita un SoundFont .sf2. Selecciónalo en Ajustes de LumpForge."
             }
 
+            stage = "esperando el turno de inicialización del motor"
+            sendProgress(replyTo, "Archivos recibidos. Preparando el almacenamiento privado del complemento.")
             val player = operationMutex.withLock {
                 completionMonitor?.cancel()
                 completionMonitor = null
@@ -163,10 +170,29 @@ class FluidSynthEngineService : Service() {
                 val soundFontFile = File(cacheDir, "lumpforge-input.sf2")
                 activeMidiFile = midiFile
                 activeSoundFontFile = soundFontFile
+
+                stage = "copiando el archivo MIDI"
+                sendProgress(replyTo, "Copiando la pista MIDI al almacenamiento privado.")
                 copyDescriptor(midiDescriptor, midiFile)
-                copyDescriptor(soundFontDescriptor, soundFontFile)
                 require(midiFile.length() >= 14L) { "El archivo MIDI recibido está incompleto." }
+
+                stage = "copiando el SoundFont"
+                sendProgress(replyTo, "Copiando SoundFont .sf2 al almacenamiento privado.")
+                copyDescriptor(soundFontDescriptor, soundFontFile)
                 require(soundFontFile.length() >= 12L) { "El SoundFont recibido está incompleto." }
+
+                val midiKb = midiFile.length() / 1024.0
+                val sf2Mb = soundFontFile.length() / (1024.0 * 1024.0)
+                stage = "inicializando FluidSynth, abriendo el controlador de audio y cargando el SoundFont/MIDI"
+                sendProgress(
+                    replyTo,
+                    String.format(
+                        java.util.Locale.ROOT,
+                        "Archivos copiados (MIDI %.1f KB; SoundFont %.1f MB). Inicializando sintetizador, salida de audio y secuencia MIDI.",
+                        midiKb,
+                        sf2Mb
+                    )
+                )
 
                 val createdPlayer = MidiFilePlayer(
                     soundFontFile.absolutePath,
@@ -175,9 +201,13 @@ class FluidSynthEngineService : Service() {
                 )
                 activePlayer = createdPlayer
                 playbackPaused = false
+
+                stage = "iniciando la reproducción MIDI en el motor nativo"
+                sendProgress(replyTo, "El motor terminó su inicialización. Enviando la orden de reproducción MIDI.")
                 createdPlayer.play()
                 createdPlayer
             }
+            stage = "confirmando el estado de reproducción"
             updatePlaybackNotification("Playing MIDI music")
             startCompletionMonitor(player, replyTo)
             sendEvent(replyTo, FluidSynthProtocol.EVENT_STARTED)
@@ -193,7 +223,7 @@ class FluidSynthEngineService : Service() {
             sendEvent(
                 replyTo,
                 FluidSynthProtocol.EVENT_ERROR,
-                error.localizedMessage ?: "FluidSynth no pudo iniciar la reproducción: ${error.javaClass.simpleName}."
+                "Falló la etapa «$stage»: ${error.localizedMessage ?: error.javaClass.simpleName}."
             )
             stopPlaybackForeground()
         }
@@ -294,6 +324,11 @@ class FluidSynthEngineService : Service() {
         activeSoundFontFile?.delete()
         activeSoundFontFile = null
         playbackPaused = false
+    }
+
+    private fun sendProgress(target: Messenger?, detail: String) {
+        updatePlaybackNotification(detail)
+        sendEvent(target, FluidSynthProtocol.EVENT_PROGRESS, detail)
     }
 
     private fun sendEvent(target: Messenger?, event: Int, detail: String? = null) {
