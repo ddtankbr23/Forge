@@ -22,12 +22,14 @@ private object AudioEngineProtocol {
     const val CMD_PAUSE = 2
     const val CMD_RESUME = 3
     const val CMD_STOP = 4
+    const val CMD_PING = 5
     const val EVENT_STARTED = 101
     const val EVENT_PAUSED = 102
     const val EVENT_STOPPED = 103
     const val EVENT_COMPLETED = 104
     const val EVENT_RECONNECTING = 105
     const val EVENT_PROGRESS = 106
+    const val EVENT_PONG = 107
     const val EVENT_ERROR = 199
     const val KEY_MIDI_FD = "audioengine.midi.fd"
     const val KEY_SF2_FD = "audioengine.sf2.fd"
@@ -47,6 +49,7 @@ class AudioEngineClient(
     private var targetPackageName: String? = null
     private var bindingRetryCount = 0
     private var initialConnectionTimeout: Runnable? = null
+    private var handshakeTimeout: Runnable? = null
     private var playRequestTimeout: Runnable? = null
     private var lastEngineProgress = "Esperando respuesta del complemento."
     private var pendingMidiFile: File? = null
@@ -60,8 +63,16 @@ class AudioEngineClient(
                 lastEngineProgress = detail ?: "El complemento está procesando la pista."
                 remoteMessenger?.let(::armPlayRequestTimeout)
             }
+            AudioEngineProtocol.EVENT_PONG -> {
+                handshakeTimeout?.let(mainHandler::removeCallbacks)
+                handshakeTimeout = null
+                lastEngineProgress = detail ?: "Canal IPC confirmado; enviando la pista MIDI."
+                sendPlayRequest()
+            }
             AudioEngineProtocol.EVENT_STARTED,
             AudioEngineProtocol.EVENT_ERROR -> {
+                handshakeTimeout?.let(mainHandler::removeCallbacks)
+                handshakeTimeout = null
                 playRequestTimeout?.let(mainHandler::removeCallbacks)
                 playRequestTimeout = null
             }
@@ -100,7 +111,7 @@ class AudioEngineClient(
                 playRequestTimeout?.let(mainHandler::removeCallbacks)
                 playRequestTimeout = null
                 remoteMessenger = Messenger(binder)
-                sendPlayRequest()
+                sendHandshake()
             }
 
             override fun onServiceDisconnected(name: ComponentName) {
@@ -247,6 +258,31 @@ class AudioEngineClient(
         }
     }
 
+    private fun sendHandshake() {
+        val remote = remoteMessenger ?: return
+        try {
+            remote.send(Message.obtain(null, AudioEngineProtocol.CMD_PING).apply {
+                replyTo = incomingMessenger
+            })
+            handshakeTimeout?.let(mainHandler::removeCallbacks)
+            val timeout = Runnable {
+                if (!isClosed && remoteMessenger === remote && pendingMidiFile != null) {
+                    val detail = "El servicio se enlazó, pero no respondió al PING de Messenger en 10 segundos. No se ha enviado todavía el archivo MIDI."
+                    stopStartedService()
+                    disconnect(sendStop = false)
+                    onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
+                }
+            }
+            handshakeTimeout = timeout
+            mainHandler.postDelayed(timeout, 10_000)
+        } catch (error: Exception) {
+            val detail = "No se pudo comprobar el canal Messenger de FluidSynth: ${error.localizedMessage ?: error.javaClass.simpleName}."
+            stopStartedService()
+            disconnect(sendStop = false)
+            onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
+        }
+    }
+
     private fun sendPlayRequest() {
         val remote = remoteMessenger ?: return
         val midiFile = pendingMidiFile ?: return
@@ -337,6 +373,8 @@ class AudioEngineClient(
         isClosed = true
         initialConnectionTimeout?.let(mainHandler::removeCallbacks)
         initialConnectionTimeout = null
+        handshakeTimeout?.let(mainHandler::removeCallbacks)
+        handshakeTimeout = null
         playRequestTimeout?.let(mainHandler::removeCallbacks)
         playRequestTimeout = null
         if (sendStop) {
