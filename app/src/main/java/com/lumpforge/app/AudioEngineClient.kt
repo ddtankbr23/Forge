@@ -135,6 +135,7 @@ class AudioEngineClient(
                         AudioEngineProtocol.EVENT_ERROR,
                         "Android invalidó varias veces el vínculo con FluidSynth. Comprueba que el complemento siga instalado y vuelve a intentarlo."
                     )
+                    stopStartedService()
                     disconnect(sendStop = false)
                 }
             }
@@ -145,6 +146,7 @@ class AudioEngineClient(
                     AudioEngineProtocol.EVENT_ERROR,
                     "El complemento FluidSynth no publicó un servicio de audio disponible."
                 )
+                stopStartedService()
                 disconnect(sendStop = false)
             }
         }
@@ -231,6 +233,7 @@ class AudioEngineClient(
                 else -> "Error al enlazar con FluidSynth: ${error.javaClass.simpleName}: ${error.localizedMessage ?: "sin detalle"}"
             }
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
+            stopStartedService()
             disconnect(sendStop = false)
             false
         }
@@ -305,8 +308,15 @@ class AudioEngineClient(
         } catch (error: Exception) {
             val detail = error.localizedMessage
                 ?: "No se pudo enviar el comando al motor de audio."
+            stopStartedService()
             disconnect(sendStop = false)
             onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
+        }
+    }
+
+    private fun stopStartedService() {
+        activeServiceIntent?.let { intent ->
+            runCatching { appContext.stopService(intent) }
         }
     }
 
@@ -319,9 +329,12 @@ class AudioEngineClient(
         if (sendStop) {
             val remote = remoteMessenger
             if (remote != null) {
-                runCatching { remote.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP)) }
+                val sent = runCatching {
+                    remote.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP))
+                }.isSuccess
+                if (!sent) stopStartedService()
             } else {
-                runCatching { activeServiceIntent?.let(appContext::stopService) }
+                stopStartedService()
             }
         }
         remoteMessenger = null
