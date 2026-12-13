@@ -139,20 +139,45 @@ class AudioEngineClient(
 
         connection = serviceConnection
         return try {
-            // Bind to the exact service discovered through PackageManager rather than
-            // relying on action/package-only resolution on Android 12+.
-            val serviceIntent = Intent(AudioEngineProtocol.ACTION_BIND)
-                .setComponent(ComponentName(packageName, serviceName))
+            val normalizedServiceName = when {
+                serviceName.startsWith(".") -> packageName + serviceName
+                !serviceName.contains(".") -> "$packageName.$serviceName"
+                else -> serviceName
+            }
+            val explicitIntent = Intent(AudioEngineProtocol.ACTION_BIND)
+                .setComponent(ComponentName(packageName, normalizedServiceName))
+            val actionIntent = Intent(AudioEngineProtocol.ACTION_BIND)
+                .setPackage(packageName)
+
+            // Try the service's declared action first, then the exact component.
+            // Some Android vendor builds resolve one form more reliably than the other.
             isBound = appContext.bindService(
-                serviceIntent,
+                actionIntent,
                 serviceConnection,
                 Context.BIND_AUTO_CREATE
             )
             if (!isBound) {
+                isBound = appContext.bindService(
+                    explicitIntent,
+                    serviceConnection,
+                    Context.BIND_AUTO_CREATE
+                )
+            }
+
+            if (!isBound) {
                 connection = null
+                val diagnostics = runCatching {
+                    val component = ComponentName(packageName, normalizedServiceName)
+                    val info = appContext.packageManager.getServiceInfo(component, 0)
+                    val appInfo = appContext.packageManager.getApplicationInfo(packageName, 0)
+                    "paquete instalado; servicio habilitado=${info.enabled && appInfo.enabled}; " +
+                        "exportado=${info.exported}; permiso=${info.permission ?: "ninguno"}"
+                }.getOrElse { error ->
+                    "Android tampoco pudo consultar el componente: ${error.javaClass.simpleName}: ${error.localizedMessage}"
+                }
                 onEvent(
                     AudioEngineProtocol.EVENT_ERROR,
-                    "Android no encontró el servicio $serviceName dentro de $packageName. Comprueba que el complemento esté actualizado."
+                    "No se pudo enlazar con FluidSynth. Complemento: $packageName; servicio: $normalizedServiceName; $diagnostics. Revisa la versión mostrada en Ajustes."
                 )
                 disconnect(sendStop = false)
             }
@@ -162,13 +187,10 @@ class AudioEngineClient(
             isBound = false
             val detail = when (error) {
                 is SecurityException ->
-                    "Android rechazó el permiso de acceso al servicio FluidSynth. Reinstala el complemento oficial firmado con la misma clave que LumpForge."
-                else -> error.localizedMessage ?: "No se pudo enlazar con FluidSynth."
+                    "Android rechazó el permiso para acceder al servicio FluidSynth: ${error.localizedMessage ?: "sin detalle"}"
+                else -> "Error al enlazar con FluidSynth: ${error.javaClass.simpleName}: ${error.localizedMessage ?: "sin detalle"}"
             }
-            onEvent(
-                AudioEngineProtocol.EVENT_ERROR,
-                detail
-            )
+            onEvent(AudioEngineProtocol.EVENT_ERROR, detail)
             disconnect(sendStop = false)
             false
         }

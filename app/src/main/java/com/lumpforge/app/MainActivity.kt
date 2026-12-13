@@ -113,6 +113,11 @@ private data class InstalledAudioEngine(
     val serviceName: String,
     val engineId: String,
     val displayName: String,
+    val versionName: String,
+    val versionCode: Long,
+    val serviceEnabled: Boolean,
+    val serviceExported: Boolean,
+    val servicePermission: String?,
     val apiVersion: Int,
     val requiresSoundFont: Boolean
 )
@@ -167,11 +172,17 @@ private fun findInstalledAudioEngines(context: Context): List<InstalledAudioEngi
                 ?.takeIf { it.isNotBlank() }
                 ?: packageManager.getApplicationLabel(service.applicationInfo).toString()
 
+            val addonPackageInfo = packageManager.getPackageInfo(service.packageName, 0)
             InstalledAudioEngine(
                 packageName = service.packageName,
                 serviceName = service.name,
                 engineId = engineId,
                 displayName = displayName,
+                versionName = addonPackageInfo.versionName ?: "desconocida",
+                versionCode = addonPackageInfo.longVersionCode,
+                serviceEnabled = service.enabled && service.applicationInfo.enabled,
+                serviceExported = service.exported,
+                servicePermission = service.permission,
                 apiVersion = apiVersion,
                 requiresSoundFont = metadata.getBoolean(
                     AUDIO_ENGINE_REQUIRES_SF2_KEY,
@@ -1522,7 +1533,14 @@ private fun LumpForgeApp() {
                                     style = MaterialTheme.typography.bodySmall
                                 )
                                 Text(
-                                    engine.packageName,
+                                    "${engine.packageName} · versión ${engine.versionName} (${engine.versionCode})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    "Servicio: ${if (engine.serviceEnabled) "habilitado" else "deshabilitado"} · " +
+                                        "${if (engine.serviceExported) "exportado" else "no exportado"} · " +
+                                        "permiso: ${engine.servicePermission ?: "ninguno"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
