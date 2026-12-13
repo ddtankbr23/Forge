@@ -346,14 +346,10 @@ class AudioEngineClient(
         playRequestTimeout?.let(mainHandler::removeCallbacks)
         playRequestTimeout = null
         if (sendStop) {
-            val remote = remoteMessenger
-            if (remote != null) {
-                val sent = runCatching {
+            remoteMessenger?.let { remote ->
+                runCatching {
                     remote.send(Message.obtain(null, AudioEngineProtocol.CMD_STOP))
-                }.isSuccess
-
-            } else {
-
+                }
             }
         }
         remoteMessenger = null
