@@ -419,24 +419,44 @@ private fun LumpForgeApp() {
         }
     }
 
-    val toggleMusicPlayback: () -> Unit = {
+    val toggleMusicPlayback: () -> Unit = toggle@{
+        // Claim the transition synchronously so rapid taps cannot launch multiple
+        // overlapping PLAY requests before the coroutine gets its first turn.
+        val stateAtClick = musicPlaybackState
+        val remoteEngine = audioEngineClient
+        val currentPlayer = midiPlayer
+        if (stateAtClick == "loading" ||
+            stateAtClick == "pausing" ||
+            stateAtClick == "resuming" ||
+            stateAtClick == "reconnecting"
+        ) {
+            return@toggle
+        }
+
+        when {
+            remoteEngine != null && stateAtClick == "playing" -> musicPlaybackState = "pausing"
+            remoteEngine != null && stateAtClick == "paused" -> musicPlaybackState = "resuming"
+            currentPlayer != null && stateAtClick == "playing" -> musicPlaybackState = "pausing"
+            currentPlayer != null && stateAtClick == "paused" -> musicPlaybackState = "resuming"
+            remoteEngine == null && currentPlayer == null -> {
+                musicPlaybackState = "loading"
+                previewMessage = "Preparando música…"
+            }
+        }
+
         coroutineScope.launch {
-            val remoteEngine = audioEngineClient
-            val currentPlayer = midiPlayer
             when {
-                remoteEngine != null && musicPlaybackState == "playing" -> {
+                remoteEngine != null && stateAtClick == "playing" -> {
                     remoteEngine.pause()
-                    musicPlaybackState = "paused"
-                    previewMessage = "FluidSynth: música en pausa."
+                    previewMessage = "Solicitando pausa a FluidSynth…"
                 }
 
-                remoteEngine != null && musicPlaybackState == "paused" -> {
+                remoteEngine != null && stateAtClick == "paused" -> {
                     remoteEngine.resume()
-                    musicPlaybackState = "playing"
-                    previewMessage = "FluidSynth: reanudando música."
+                    previewMessage = "Solicitando reanudación a FluidSynth…"
                 }
 
-                currentPlayer != null && musicPlaybackState == "playing" -> {
+                currentPlayer != null && stateAtClick == "playing" -> {
                     musicPlaybackMonitor?.cancel()
                     musicPlaybackMonitor = null
                     try {
@@ -450,7 +470,7 @@ private fun LumpForgeApp() {
                     }
                 }
 
-                currentPlayer != null && musicPlaybackState == "paused" -> {
+                currentPlayer != null && stateAtClick == "paused" -> {
                     try {
                         currentPlayer.start()
                         musicPlaybackState = "playing"
@@ -1779,7 +1799,9 @@ private fun WadContents(
                             onClick = onToggleMusicPlayback,
                             enabled = canPlayMusic &&
                                 musicPlaybackState != "loading" &&
-                                musicPlaybackState != "reconnecting",
+                                musicPlaybackState != "reconnecting" &&
+                                musicPlaybackState != "pausing" &&
+                                musicPlaybackState != "resuming",
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -1788,6 +1810,8 @@ private fun WadContents(
                                     "paused" -> "Reanudar música"
                                     "loading" -> "Preparando MIDI…"
                                     "reconnecting" -> "Reconectando FluidSynth…"
+                                    "pausing" -> "Pausando música…"
+                                    "resuming" -> "Reanudando música…"
                                     else -> "Reproducir música"
                                 }
                             )
@@ -1797,7 +1821,9 @@ private fun WadContents(
                             enabled = musicPlaybackState == "playing" ||
                                 musicPlaybackState == "paused" ||
                                 musicPlaybackState == "loading" ||
-                                musicPlaybackState == "reconnecting",
+                                musicPlaybackState == "reconnecting" ||
+                                musicPlaybackState == "pausing" ||
+                                musicPlaybackState == "resuming",
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Detener música")
