@@ -532,6 +532,11 @@ private fun LumpForgeApp() {
                                         previewMessage = detail
                                             ?: "FluidSynth se desconectó. Android está intentando reiniciar el complemento."
                                     }
+                                    106 -> {
+                                        musicPlaybackState = "loading"
+                                        previewMessage = detail
+                                            ?: "FluidSynth está preparando el motor de audio."
+                                    }
                                     199 -> {
                                         musicPlaybackState = "stopped"
                                         previewMessage = detail
