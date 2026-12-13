@@ -52,6 +52,7 @@ class FluidSynthEngineService : Service() {
     @Volatile private var activeSoundFontFile: File? = null
     @Volatile private var playbackPaused = false
     private var completionMonitor: Job? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
         private const val NOTIFICATION_CHANNEL_ID = "lumpforge_fluidsynth_playback"
@@ -125,8 +126,10 @@ class FluidSynthEngineService : Service() {
     }
 
     private fun stopPlaybackForeground() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        mainHandler.post {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun isTrustedClient(sendingUid: Int): Boolean {
