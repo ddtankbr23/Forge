@@ -41,6 +41,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -1440,18 +1443,35 @@ private fun LumpForgeApp() {
     }
 
     if (showAudioSettings) {
-        val audioSettingsMaxHeight =
-            (LocalConfiguration.current.screenHeightDp * 0.56f).dp
-        AlertDialog(
+        val audioSettingsHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+        Dialog(
             onDismissRequest = { showAudioSettings = false },
-            title = { Text("Ajustes de audio") },
-            text = {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .height(audioSettingsHeight),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
                 Column(
                     modifier = Modifier
-                        .heightIn(max = audioSettingsMaxHeight)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxSize()
+                        .padding(24.dp)
                 ) {
+                    Text(
+                        "Ajustes de audio",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                     Text(
                         "Reproductor MIDI predeterminado: Android integrado.",
                         fontWeight = FontWeight.SemiBold
@@ -1555,14 +1575,20 @@ private fun LumpForgeApp() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAudioSettings = false }) {
-                    Text("Cerrar")
+
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { showAudioSettings = false }) {
+                            Text("Cerrar")
+                        }
+                    }
                 }
             }
-        )
+        }
     }
 }
 

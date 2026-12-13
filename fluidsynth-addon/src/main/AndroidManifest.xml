@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="com.lumpforge.permission.BIND_AUDIO_ENGINE" />
     <application
         android:allowBackup="false"
         android:hasCode="true"
@@ -9,8 +8,7 @@
         <service
             android:name=".FluidSynthEngineService"
             android:enabled="true"
-            android:exported="true"
-            android:permission="com.lumpforge.permission.BIND_AUDIO_ENGINE">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.lumpforge.audioengine.BIND" />
             </intent-filter>

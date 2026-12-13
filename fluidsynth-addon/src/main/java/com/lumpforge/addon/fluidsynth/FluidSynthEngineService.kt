@@ -2,6 +2,7 @@ package com.lumpforge.addon.fluidsynth
 
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -9,6 +10,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import dev.kotlinds.fluidsynthkmp.MidiFilePlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,14 @@ class FluidSynthEngineService : Service() {
     private val incomingMessenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
             val replyTo = message.replyTo
+            if (!isTrustedClient(message.sendingUid)) {
+                sendEvent(
+                    replyTo,
+                    FluidSynthProtocol.EVENT_ERROR,
+                    "Acceso denegado: FluidSynth solo acepta órdenes de una aplicación firmada con la misma clave."
+                )
+                return@Handler true
+            }
             serviceScope.launch {
                 when (message.what) {
                     FluidSynthProtocol.CMD_PLAY -> handlePlay(message, replyTo)
@@ -63,6 +73,14 @@ class FluidSynthEngineService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder = incomingMessenger.binder
+
+    private fun isTrustedClient(sendingUid: Int): Boolean {
+        if (sendingUid < 0) return false
+        return packageManager.checkSignatures(
+            Process.myUid(),
+            sendingUid
+        ) == PackageManager.SIGNATURE_MATCH
+    }
 
     private suspend fun handlePlay(message: Message, replyTo: Messenger?) {
         if (replyTo == null) return
