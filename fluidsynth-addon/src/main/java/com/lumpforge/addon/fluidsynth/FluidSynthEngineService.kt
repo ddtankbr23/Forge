@@ -162,7 +162,7 @@ class FluidSynthEngineService : Service() {
             require(soundFontDescriptor != null) {
                 "LumpForge no envió el descriptor del SoundFont .sf2."
             }
-            return PlayDescriptors(midiDescriptor, soundFontDescriptor)
+            return PlayDescriptors(requireNotNull(midiDescriptor), requireNotNull(soundFontDescriptor))
         } catch (error: Exception) {
             runCatching { midiDescriptor?.close() }
             runCatching { soundFontDescriptor?.close() }
