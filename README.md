@@ -15,12 +15,12 @@ The interface takes inspiration from advanced file managers, but it is not inten
 ## Distribution and project scope
 - Personal, non-commercial project.
 - Optional audio engines will be separate APKs installed manually; they are not bundled in LumpForge.
+- The FluidSynth companion requires a user-selected SoundFont 2 (.sf2) file.
 - Not intended for publication on Google Play; APKs are built for direct/manual installation.
 
 ## Audio playback
 - Android's built-in MIDI player remains the default.
 - Optional FluidSynth audio engine is supplied as a separately signed companion APK.
-- The FluidSynth companion requires a user-selected SoundFont 2 (.sf2) file.
 - TinySoundFont remains planned as a separate optional engine.
 
 ## Current prototype
@@ -32,4 +32,10 @@ The interface takes inspiration from advanced file managers, but it is not inten
 Folder access is limited to the location explicitly selected by the user. WAD/PK3 archive inspection, multi-selection, tabs, preview panes, and editing tools will be added in later iterations.
 
 ## Build
-The GitHub Actions workflow builds and signs a Release APK on pushes to `main` and on manual dispatch. Debug builds are disabled. Download the APK from the workflow run's Artifacts section.
+GitHub Actions builds **Debug APKs only** on pushes to `main` and on manual workflow dispatch. Release APKs are not built by the workflow for now.
+
+Each workflow run publishes a `LumpForge-debug-<commit>` artifact containing:
+- The main LumpForge Debug APK.
+- The optional FluidSynth add-on Debug APK.
+
+Download both APKs from the workflow run's **Artifacts** section. No release-signing secrets are needed for Debug builds.

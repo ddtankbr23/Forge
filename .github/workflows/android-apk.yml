@@ -1,22 +1,17 @@
-name: LumpForge Release APK
+name: LumpForge Debug APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-release:
-    name: Build signed Release APK
+  build-debug:
+    name: Build Debug APKs
     runs-on: ubuntu-latest
-    env:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -27,60 +22,34 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Prepare release signing key
+      - name: Build Debug APKs
+        run: gradle --no-daemon :app:assembleDebug :fluidsynth-addon:assembleDebug
+
+      - name: Verify Debug APK outputs
         shell: bash
         run: |
           set -euo pipefail
-          for secret_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!secret_name:-}" ]]; then
-              echo "::error::Missing GitHub Actions secret: ${secret_name}"
-              exit 1
-            fi
-          done
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/LumpForge-release-key.jks"
-          test -s "$RUNNER_TEMP/LumpForge-release-key.jks"
-          echo "RELEASE_STORE_FILE=$RUNNER_TEMP/LumpForge-release-key.jks" >> "$GITHUB_ENV"
-
-      - name: Build signed Release APKs
-        run: >
-          gradle --no-daemon :app:assembleRelease :fluidsynth-addon:assembleRelease
-          -PRELEASE_STORE_FILE="$RELEASE_STORE_FILE"
-          -PRELEASE_STORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD"
-          -PRELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS"
-          -PRELEASE_KEY_PASSWORD="$ANDROID_KEY_PASSWORD"
-
-      - name: Verify APK signature
-        shell: bash
-        run: |
-          set -euo pipefail
-          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
-          test -n "$APKSIGNER"
-          MAIN_APK="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
-          ENGINE_APK="$(find fluidsynth-addon/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          MAIN_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          ENGINE_APK="$(find fluidsynth-addon/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print -quit)"
           test -n "$MAIN_APK"
           test -n "$ENGINE_APK"
-          "$APKSIGNER" verify --verbose "$MAIN_APK"
-          "$APKSIGNER" verify --verbose "$ENGINE_APK"
-          MAIN_CERT="$("$APKSIGNER" verify --print-certs "$MAIN_APK" | grep 'certificate SHA-256 digest:' | sed 's/^.*certificate SHA-256 digest: //')"
-          ENGINE_CERT="$("$APKSIGNER" verify --print-certs "$ENGINE_APK" | grep 'certificate SHA-256 digest:' | sed 's/^.*certificate SHA-256 digest: //')"
-          echo "Main APK signing certificate SHA-256: $MAIN_CERT"
-          echo "FluidSynth APK signing certificate SHA-256: $ENGINE_CERT"
-          test -n "$MAIN_CERT"
-          test -n "$ENGINE_CERT"
-          test "$MAIN_CERT" = "$ENGINE_CERT"
-          echo "Main app and FluidSynth add-on use the same signing certificate."
+          echo "Main app Debug APK: $MAIN_APK"
+          echo "FluidSynth add-on Debug APK: $ENGINE_APK"
 
-      - name: Upload signed Release APK
+      - name: Upload Debug APKs
         uses: actions/upload-artifact@v4
         with:
-          name: LumpForge-release-${{ github.sha }}
+          name: LumpForge-debug-${{ github.sha }}
           path: |
-            app/build/outputs/apk/release/*.apk
-            fluidsynth-addon/build/outputs/apk/release/*.apk
+            app/build/outputs/apk/debug/*.apk
+            fluidsynth-addon/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30

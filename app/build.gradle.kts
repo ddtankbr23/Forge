@@ -69,12 +69,6 @@ android {
     }
 }
 
-androidComponents {
-    beforeVariants(selector().withBuildType("debug")) { variantBuilder ->
-        variantBuilder.enable = false
-    }
-}
-
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
