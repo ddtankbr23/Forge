@@ -5,6 +5,14 @@
         android:hasCode="true"
         android:label="LumpForge FluidSynth Engine"
         android:supportsRtl="true">
+        <!-- No intent filter and no LAUNCHER category: no icon in the app drawer.
+             Exported only so LumpForge can open it with an explicit component. -->
+        <activity
+            android:name=".EngineWakeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
         <service
             android:name=".FluidSynthEngineService"
             android:enabled="true"

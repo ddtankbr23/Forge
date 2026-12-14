@@ -57,6 +57,17 @@ class AudioEngineClient(
     private var lastEngineProgress = "Esperando respuesta del complemento."
     private var pendingMidiFile: File? = null
     private var pendingSoundFontUri: Uri? = null
+    private var wakeActivityLaunched = false
+    private var wakeRetryIndex = 0
+    private var wakeBindRetry: Runnable? = null
+
+    private companion object {
+        // Simple class name of the add-on's invisible activity (same package as the service).
+        const val WAKE_ACTIVITY_NAME = "EngineWakeActivity"
+
+        // Extra bind attempts, spaced out, after the wake activity has been opened.
+        val WAKE_RETRY_DELAYS_MS = longArrayOf(400L, 900L, 1_600L)
+    }
 
     private val incomingMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
         val detail = message.data?.getString(AudioEngineProtocol.KEY_MESSAGE)
@@ -99,6 +110,8 @@ class AudioEngineClient(
         isClosed = false
         targetPackageName = packageName
         bindingRetryCount = 0
+        wakeActivityLaunched = false
+        wakeRetryIndex = 0
         pendingMidiFile = midiFile
         pendingSoundFontUri = soundFontUri
         return bindToEngine(packageName, serviceName)
@@ -206,7 +219,17 @@ class AudioEngineClient(
 
             if (!isBound) {
                 stopPendingServiceStart()
+                // A refused bind still registers the connection; release it before retrying.
+                runCatching { appContext.unbindService(serviceConnection) }
                 connection = null
+
+                // Vendor start managers (HiOS, MIUI, ...) can refuse to cold-start another
+                // app's service. Opening the add-on's invisible activity brings its process
+                // up; the bind is then retried a few times.
+                if (scheduleBindRetryViaWakeActivity(packageName, normalizedServiceName, serviceName)) {
+                    return true
+                }
+
                 val diagnostics = runCatching {
                     val component = ComponentName(packageName, normalizedServiceName)
                     val info = appContext.packageManager.getServiceInfo(component, 0)
@@ -219,6 +242,7 @@ class AudioEngineClient(
                     "startService=${startedComponent ?: "null"}; servicio resuelto=$resolved; " +
                         "habilitado=${info.enabled}; exportado=${info.exported}; " +
                         "permiso=${info.permission ?: "ninguno"}; paquete detenido=$stopped; " +
+                        "actividad puente=$wakeActivityLaunched; " +
                         "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} " +
                         "(API ${Build.VERSION.SDK_INT})"
                 }.getOrElse { error ->
@@ -226,7 +250,9 @@ class AudioEngineClient(
                 }
                 onEvent(
                     AudioEngineProtocol.EVENT_ERROR,
-                    "Android inició el paquete, pero no pudo enlazar el servicio FluidSynth. $diagnostics"
+                    "Android no pudo enlazar el servicio FluidSynth. Si tu teléfono tiene gestión de " +
+                        "inicio automático (Tecno, Xiaomi, etc.), actívala para «LumpForge FluidSynth " +
+                        "Engine» en Ajustes → Aplicaciones. $diagnostics"
                 )
                 disconnect(sendStop = false)
             } else {
@@ -257,6 +283,44 @@ class AudioEngineClient(
             disconnect(sendStop = false)
             false
         }
+    }
+
+    /**
+     * Opens the add-on's invisible activity once (so its process is running) and
+     * schedules another bind attempt. Returns false when there is nothing left to try.
+     */
+    private fun scheduleBindRetryViaWakeActivity(
+        packageName: String,
+        serviceClassName: String,
+        serviceName: String
+    ): Boolean {
+        if (isClosed || pendingMidiFile == null) return false
+        if (wakeRetryIndex >= WAKE_RETRY_DELAYS_MS.size) return false
+
+        if (!wakeActivityLaunched) {
+            val activityName = serviceClassName.substringBeforeLast('.', packageName) +
+                "." + WAKE_ACTIVITY_NAME
+            val wakeIntent = Intent()
+                .setComponent(ComponentName(packageName, activityName))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            try {
+                appContext.startActivity(wakeIntent)
+                wakeActivityLaunched = true
+            } catch (error: Exception) {
+                // Older add-on without the activity, or Android refused the launch.
+                return false
+            }
+        }
+
+        val retry = Runnable {
+            wakeBindRetry = null
+            if (!isClosed && connection == null && pendingMidiFile != null) {
+                bindToEngine(targetPackageName ?: packageName, serviceName)
+            }
+        }
+        wakeBindRetry = retry
+        mainHandler.postDelayed(retry, WAKE_RETRY_DELAYS_MS[wakeRetryIndex++])
+        return true
     }
 
     private fun stopPendingServiceStart() {
@@ -373,6 +437,8 @@ class AudioEngineClient(
 
     private fun disconnect(sendStop: Boolean) {
         isClosed = true
+        wakeBindRetry?.let(mainHandler::removeCallbacks)
+        wakeBindRetry = null
         initialConnectionTimeout?.let(mainHandler::removeCallbacks)
         initialConnectionTimeout = null
         handshakeTimeout?.let(mainHandler::removeCallbacks)
